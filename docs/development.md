@@ -64,12 +64,22 @@ git push origin main v0.1.1
 
 `.github/workflows/release.yml` 接着做：核对标签和上面几处版本号一致 → 打包前端 → `uv build --all-packages`（每个包都是
 先打源码包、再从源码包打 wheel，前端打进 `pystepmap` 包的 `pystepmap_server/web/`，约束套件的文件打进 `pystepmap-core`
-的 `pystepmap/kit_assets/`）→ 在干净的环境里装一遍做冒烟检查 → 用 PyPI 的 Trusted Publishing 上传（不用存 token）。
-在 GitHub 的 Actions 页面手动运行这个工作流时，同样打包检查，发到 TestPyPI，用来先试一遍。
+的 `pystepmap/kit_assets/`）→ 在干净的环境里装一遍做冒烟检查 → 用 PyPI 的 Trusted Publishing 上传（不用存 token；
+每个包一个上传任务，`pystepmap-core`、`pystepkit` 先传，`pystepmap` 最后）。在 GitHub 的 Actions 页面手动运行这个
+工作流时只打包、检查，不上传。
 
-第一次发布前，在 [PyPI](https://pypi.org/manage/account/publishing/) 上给 `pystepmap`、`pystepmap-core`、`pystepkit`
-三个名字各加一个 pending publisher：Owner `xiaoyin1993`、Repository `pystepmap`、Workflow `release.yml`、Environment
-`pypi`。TestPyPI 上同样加三个，Environment 填 `testpypi`。
+PyPI 上每个项目配一个 trusted publisher（第一次发布前项目还不存在，在
+[账号的 Publishing 页面](https://pypi.org/manage/account/publishing/) 加 pending publisher）。Owner `xiaoyin1993`、
+Repository `pystepmap`、Workflow `release.yml` 都一样，Environment 各不相同：
+
+| PyPI 项目 | Environment |
+|---|---|
+| `pystepmap` | `pypi` |
+| `pystepmap-core` | `pypi-core` |
+| `pystepkit` | `pypi-kit` |
+
+三个项目不能共用一个 Environment：PyPI 上同一组（仓库、工作流、环境）只能登记给一个待创建的项目，一次上传也只能新建
+一个项目。
 
 本地检查打包：
 
