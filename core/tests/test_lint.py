@@ -351,13 +351,18 @@ async def wf(x):
 @DBOS.step()
 async def st2(x):
     await asyncio.to_thread(st, x)
+@DBOS.step()
+async def st3(x):
+    await asyncio.to_thread(lambda: st(x))
 '''
     vs = run(tmp_path, src, treat_as_marked=frozenset({"dbos"}))
     assert _lines_of(vs, src) == [("SM001", "await asyncio.to_thread(helper, x)"),
                                   ("SM001", "await to_thread(helper, x)"),
-                                  ("SM003", "await asyncio.to_thread(st, x)")]
+                                  ("SM003", "await asyncio.to_thread(st, x)"),
+                                  ("SM003", "await asyncio.to_thread(lambda: st(x))")]
     assert vs[0].message == "编排函数只能调用步骤：helper(…) 不是步骤"
     assert vs[2].message == "步骤 st2 里不能调用另一个步骤 st"
+    assert vs[3].message == "步骤 st3 里不能调用另一个步骤 st"
 
 
 def test_methods_on_step_results_through_chains_and_fallbacks(tmp_path):

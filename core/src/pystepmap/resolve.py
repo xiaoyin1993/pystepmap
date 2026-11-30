@@ -130,18 +130,28 @@ def dotted_name_of(e: ast.expr, mod: ModuleInfo) -> str | None:
 
 def unwrap_thread_call(call: ast.Call, mod: ModuleInfo) -> ast.Call:
     """把函数交给别的线程执行，等于在那个线程里调用它：asyncio.to_thread(f, *a, **kw) → f(*a, **kw)，
-    <事件循环>.run_in_executor(执行器, f, *a) → f(*a)。f 要直接写出名字或属性（lambda、partial(...) 等不展开：
-    lambda 体里的调用本来就算外层函数的调用）。返回代表被执行的那次调用的节点（位置同原调用，每次新建）；
-    其他调用原样返回。构建函数图和约束检查共用。"""
+    <事件循环>.run_in_executor(执行器, f, *a) → f(*a)。f 要直接写出名字或属性，或者是没有参数、体是一次调用的
+    lambda（to_thread(lambda: g(…)) → g(…)，后面不能再有给它的参数）；别的 lambda、partial(...) 等不展开（lambda 体里
+    的调用照样算外层函数的调用，进 call_targets，只是不成步骤的调用）。返回代表被执行的那次调用的节点（位置同原调用，
+    每次新建）；其他调用原样返回。构建函数图和约束检查共用。"""
     args = call.args
-    if args and isinstance(args[0], ast.Name | ast.Attribute) and dotted_name_of(call.func, mod) in _THREAD_WRAPPERS:
+    if args and dotted_name_of(call.func, mod) in _THREAD_WRAPPERS:
         func, rest, keywords = args[0], args[1:], call.keywords
     elif isinstance(call.func, ast.Attribute) and call.func.attr == "run_in_executor" and len(args) >= 2 \
-            and isinstance(args[1], ast.Name | ast.Attribute) and not isinstance(args[0], ast.Starred):
+            and not isinstance(args[0], ast.Starred):
         func, rest, keywords = args[1], args[2:], []
     else:
         return call
+    if isinstance(func, ast.Lambda) and _no_params(func.args) and isinstance(func.body, ast.Call) \
+            and not rest and not keywords:
+        func, rest, keywords = func.body.func, func.body.args, func.body.keywords
+    elif not isinstance(func, ast.Name | ast.Attribute):
+        return call
     return ast.copy_location(ast.Call(func=func, args=rest, keywords=keywords), call)
+
+
+def _no_params(a: ast.arguments) -> bool:
+    return not (a.posonlyargs or a.args or a.vararg or a.kwonlyargs or a.kwarg)
 
 
 def _value_exprs(e: ast.expr | None) -> Iterator[ast.expr]:

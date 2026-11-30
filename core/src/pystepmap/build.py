@@ -489,7 +489,8 @@ class _Builder:
         return isinstance(e, ast.Call) and pystepkit_name(e.func, self.index.modules[self.fn.file]) == "outcome"
 
     def _executed(self, call: ast.Call) -> ast.Call:
-        """call 实际执行的调用：asyncio.to_thread(f, …)、run_in_executor(执行器, f, …) 是对 f 的调用，其余是它自己。"""
+        """call 实际执行的调用：asyncio.to_thread(f, …)、run_in_executor(执行器, f, …) 是对 f 的调用（f 是
+        lambda: g(…) 时是对 g 的调用），其余是它自己。"""
         run = self._run.get(id(call))
         if run is None:
             run = self._run[id(call)] = unwrap_thread_call(call, self.index.modules[self.fn.file])

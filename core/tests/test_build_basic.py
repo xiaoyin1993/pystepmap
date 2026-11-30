@@ -294,7 +294,8 @@ def test_dispatch_target_is_resolved_not_matched_by_name(tmp_path):
 
 
 def test_function_run_in_a_thread_is_a_call_to_it(tmp_path):
-    """asyncio.to_thread(f, …) 和 <loop>.run_in_executor(执行器, f, …) 等于调用 f：目标、call_targets、标题、解析方式都按 f。"""
+    """asyncio.to_thread(f, …) 和 <loop>.run_in_executor(执行器, f, …) 等于调用 f：目标、call_targets、标题、解析方式都按 f；
+    f 是 lambda: g(…) 时等于调用 g。"""
     src = '''
 import asyncio
 import asyncio as _asyncio
@@ -313,6 +314,9 @@ async def h(x, loop, obj):
     await asyncio.to_thread(DBOS.start_workflow, child, x)
     await asyncio.to_thread(print, x)
     await asyncio.to_thread(lambda: save(x))
+    await loop.run_in_executor(None, lambda: load(**x))
+    await asyncio.to_thread(lambda y: save(y), x)
+    await asyncio.to_thread(lambda: save(x) or load(x))
 '''
     g = fg_of(tmp_path, src, "h")
     steps = [n for n in g.nodes if n.type == "step"]
@@ -323,7 +327,12 @@ async def h(x, loop, obj):
         ("读取配置", [("load", "exact")]),
         ("save", [("save", "exact")]),
         ("派发：child", [("派发 child", "exact")]),  # 在线程里启动工作流也是派发
-        ("asyncio.to_thread", [("asyncio.to_thread", "external")]),  # lambda 不展开，体里的 save 算本函数的调用
+        # 没有参数、体是一次调用的 lambda：等于那次调用（画布上能钻入 save / load）
+        ("save", [("save", "exact")]),
+        ("读取配置", [("load", "exact")]),
+        # 带参数的、体不只是一次调用的 lambda 不展开，体里的调用只算本函数的调用（进 call_targets）
+        ("asyncio.to_thread", [("asyncio.to_thread", "external")]),
+        ("asyncio.to_thread", [("asyncio.to_thread", "external")]),
     ]  # to_thread(print, …)：被执行的是内置函数，算噪音
     assert [parse_key(k)[1] for k in g.call_targets] == ["load", "save"]
     assert [u.name for u in g.unresolved] == ["obj.mystery"]
