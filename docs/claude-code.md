@@ -9,15 +9,17 @@ MCP 服务 `pystepmap mcp` 的配置和十五个工具。回到 [README](../READ
 界面上也看得到，反过来也一样。它只读被分析项目的源码，不执行项目代码。运行测试的工具只有 `run_line_tests`：要你在平台上打开"允许 AI 运行单条
 功能线的测试"，测试仍由平台进程跑（见 [平台](platform.md#运行测试回看运行路径)）；别的工具只读平台上最近一次运行的结果。
 
-**配置**：先在 pystepmap 仓库根目录运行一次 `uv sync`，再把 pystepmap 加到自己的 Claude Code 配置里（路径换成 pystepmap 仓库
-的绝对路径）：
+**配置**：装好 pystepmap（`uv tool install pystepmap` 或 `pip install pystepmap`），再把它加到自己的 Claude Code 配置里：
 
 ```bash
-claude mcp add --scope user pystepmap -- uv run --project <pystepmap 仓库的绝对路径> pystepmap mcp
+claude mcp add --scope user pystepmap -- pystepmap mcp
 ```
 
-在 Claude Code 里输入 `/mcp` 看它连上没有；显示失败、原因是找不到 `uv`（Claude Code 的 PATH 里没有它）时，把上面命令里的
-`uv` 换成它的绝对路径（`which uv` 查）。它打开的是 `~/.pystepmap`（或 `PYSTEPMAP_HOME`）：旧版本建的库会被升级（见平台文档的
+从源码仓库运行时（改 pystepmap 自己），先在仓库根目录运行一次 `uv sync`，命令换成
+`uv run --project <pystepmap 仓库的绝对路径> pystepmap mcp`。
+
+在 Claude Code 里输入 `/mcp` 看它连上没有；显示失败、原因是找不到命令（Claude Code 的 PATH 里没有 `pystepmap` 或 `uv`）时，
+把上面命令里的 `pystepmap` / `uv` 换成它的绝对路径（`which pystepmap` 查）。它打开的是 `~/.pystepmap`（或 `PYSTEPMAP_HOME`）：旧版本建的库会被升级（见平台文档的
 [数据放在哪里](platform.md#数据放在哪里)）。
 
 仓库里没有放 `.mcp.json`：放了的话，在 pystepmap 仓库里打开的每个 Claude Code 会话（包括开发 pystepmap 自己的会话）都会用

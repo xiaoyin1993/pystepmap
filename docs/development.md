@@ -9,9 +9,21 @@
 - `core`（`pystepmap-core`）：分析引擎、命令行 `pystepmap`、记录插件 `pystepmap.trace`。
 - `kit/pystepkit`（`pystepkit`）：给业务代码打流程标记的装饰器（`@workflow`、`@step` / `@node`、`@condition`、
   `outcome(...)`），零依赖、运行时零开销。不打标记的代码照样能分析；标记只影响标题、分组和约束检查。
-- `server`（`pystepmap-server`）：平台后端（FastAPI，SQLite 存储，只监听 `127.0.0.1`）和给 Claude Code 用的 MCP 服务
-  （`pystepmap mcp`）。引擎不依赖它。
-- `web/`：平台的前端（Vue 3 + Vue Flow + elkjs），打包后由 `pystepmap serve` 直接提供。
+- `server`（`pystepmap`）：平台后端（FastAPI，SQLite 存储，只监听 `127.0.0.1`）和给 Claude Code 用的 MCP 服务
+  （`pystepmap mcp`）。引擎不依赖它。发布名就叫 `pystepmap`：它依赖另外两个包，`pip install pystepmap` 装上全部。
+- `web/`：平台的前端（Vue 3 + Vue Flow + elkjs），打包后由 `pystepmap serve` 直接提供；发布时打进 `pystepmap` 包里。
+
+## 从源码运行
+
+需要 Python 3.12 及以上、[uv](https://docs.astral.sh/uv/) 和 Node.js 20.19+ 或 22.12+（打包前端用）：
+
+```bash
+git clone https://github.com/xiaoyin1993/pystepmap.git
+cd pystepmap
+uv sync                                          # 三个包以可编辑方式装进 .venv
+cd web && npm install && npm run build && cd ..  # 打包前端到 web/dist（第一次，和前端代码更新以后）
+uv run pystepmap serve
+```
 
 ## 跑测试
 
@@ -38,3 +50,32 @@ cd web && npm run dev            # 终端 2：Vite 开发服务器，打开 http
 `PYSTEPMAP_TEST_DIFFS=<目录>` 时，用存下来的图和 `/diff` 响应检查画布标记，见 `web/src/diffview.acceptance.test.ts`；设
 `PYSTEPMAP_TEST_API=http://127.0.0.1:<端口>/api` 时，对一个开着的后端最近一次运行的每个测试检查运行路径叠到图上的结果，见
 `web/src/runview.acceptance.test.ts`）、`npm run build`。
+
+## 发布到 PyPI
+
+三个包一起发版、版本号一致，发版时改这几处：`core/pyproject.toml`、`kit/pystepkit/pyproject.toml`、
+`server/pyproject.toml` 的 `version`，`server/pyproject.toml` 里依赖 `pystepmap-core==` 的版本，`core/src/pystepmap/__init__.py`
+和 `server/src/pystepmap_server/__init__.py` 的 `__version__`。提交之后打标签推上去：
+
+```bash
+git tag v0.1.1
+git push origin main v0.1.1
+```
+
+`.github/workflows/release.yml` 接着做：核对标签和上面几处版本号一致 → 打包前端 → `uv build --all-packages`（每个包都是
+先打源码包、再从源码包打 wheel，前端打进 `pystepmap` 包的 `pystepmap_server/web/`，约束套件的文件打进 `pystepmap-core`
+的 `pystepmap/kit_assets/`）→ 在干净的环境里装一遍做冒烟检查 → 用 PyPI 的 Trusted Publishing 上传（不用存 token）。
+在 GitHub 的 Actions 页面手动运行这个工作流时，同样打包检查，发到 TestPyPI，用来先试一遍。
+
+第一次发布前，在 [PyPI](https://pypi.org/manage/account/publishing/) 上给 `pystepmap`、`pystepmap-core`、`pystepkit`
+三个名字各加一个 pending publisher：Owner `xiaoyin1993`、Repository `pystepmap`、Workflow `release.yml`、Environment
+`pypi`。TestPyPI 上同样加三个，Environment 填 `testpypi`。
+
+本地检查打包：
+
+```bash
+cd web && npm run build && cd ..
+uv build --all-packages -o dist
+```
+
+打 `pystepmap` 的 wheel 时找不到 `web/dist` 只给一条警告，包里没有界面；发布时设了 `PYSTEPMAP_REQUIRE_WEB=1`，找不到就报错。

@@ -1,10 +1,22 @@
 [project]
 name = "pystepkit"
 version = "0.1.0"
-description = "pystepmap 的流程标记包：纯标记，零依赖"
+description = "pystepmap 的流程标记包：@workflow、@step、@condition、outcome，纯标记，零依赖"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = []
+keywords = ["flowchart", "workflow", "decorators"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+
+[project.urls]
+Homepage = "https://github.com/xiaoyin1993/pystepmap"
+Repository = "https://github.com/xiaoyin1993/pystepmap"
 
 [build-system]
 requires = ["hatchling"]

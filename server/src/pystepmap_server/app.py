@@ -1,8 +1,9 @@
 """组装平台的 FastAPI 应用：/api 下是接口（api.py），/ 是打包好的前端页面。
 
 平台数据目录默认 ~/.pystepmap，可用环境变量 PYSTEPMAP_HOME 改；库文件是其中的 pystepmap.db。
-前端默认取仓库里的 web/dist（npm run build 的产物），可用环境变量 PYSTEPMAP_WEB_DIST 指定；没有打包好的前端时，
-/ 返回一段中文说明怎么打包，接口照常可用。
+前端先取包里的 pystepmap_server/web/（发布的包打包时放进去的，见 server/hatch_build.py），没有时取仓库里的 web/dist
+（npm run build 的产物，从源码仓库运行时），可用环境变量 PYSTEPMAP_WEB_DIST 指定；没有打包好的前端时，/ 返回一段中文
+说明怎么打包，接口照常可用。
 
 收尾（lifespan）：开始服务时删掉上次被强杀的服务留下的运行临时目录（<数据目录>/runs/tmp-…）；正常退出时取消并等完
 正在跑的测试（runner.stop_all：结束它们的进程组，这些运行记成已取消，项目锁放掉）。服务被强杀时由 runner 的看门狗
@@ -37,6 +38,7 @@ from .api import api_http_error, create_api
 from .store import DB_NAME, Store, default_home
 
 __all__ = ["DB_NAME", "create_app", "default_home"]  # DB_NAME、default_home 在 store.py（pystepmap mcp 不导入这里），这里照旧能取
+_PACKAGED_WEB = Path(__file__).resolve().parent / "web"  # 发布的包里带的前端
 _REPO_WEB_DIST = Path(__file__).resolve().parents[3] / "web" / "dist"  # server/src/pystepmap_server/app.py → 仓库根
 
 _NO_FRONTEND = """<!doctype html>
@@ -46,7 +48,8 @@ max-width:720px;margin:12vh auto;padding:0 16px}}code{{background:#262a33;paddin
 </head><body>
 <h2>pystepmap 平台已启动，但前端还没有打包</h2>
 <p>在 pystepmap 仓库的 <code>web</code> 目录下运行 <code>npm install &amp;&amp; npm run build</code>，然后重启
-<code>pystepmap serve</code>。</p>
+<code>pystepmap serve</code>。不是从源码仓库运行时，装 PyPI 上发布的 <code>pystepmap</code>（带界面）：
+<code>pip install -U pystepmap</code>。</p>
 <p>找的位置：<code>{dist}</code>（可用环境变量 <code>PYSTEPMAP_WEB_DIST</code> 指定别的目录）。</p>
 <p>接口照常可用：<code>/api/health</code>。</p>
 </body></html>
@@ -55,7 +58,9 @@ max-width:720px;margin:12vh auto;padding:0 16px}}code{{background:#262a33;paddin
 
 def default_web_dist() -> Path:
     custom = os.environ.get("PYSTEPMAP_WEB_DIST")
-    return Path(custom).expanduser() if custom else _REPO_WEB_DIST
+    if custom:
+        return Path(custom).expanduser()
+    return _PACKAGED_WEB if (_PACKAGED_WEB / "index.html").is_file() else _REPO_WEB_DIST
 
 
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})

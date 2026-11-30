@@ -36,8 +36,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 EXIT_GRACE = 3.0  # 标准输入关了以后，最多等还在跑的工具调用收尾几秒
-_SDK_HINT = ("没有安装 MCP SDK（缺少 {name}）：在 pystepmap 仓库根目录运行 uv sync，再用 uv run pystepmap mcp 启动"
-             "（不用 uv 时：pip install ./server）")
+_SDK_HINT = ("没有安装 MCP SDK（缺少 {name}）：重新安装 pystepmap 把依赖装全（pip install -U pystepmap）；"
+             "从源码仓库运行时在仓库根目录运行 uv sync，再用 uv run pystepmap mcp 启动")
 
 _busy = 0  # 正在工作线程里跑的工具调用
 _busy_lock = threading.Lock()

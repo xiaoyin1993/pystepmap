@@ -4,13 +4,13 @@
 
 ## 启动
 
-需要 Python 3.12 及以上、[uv](https://docs.astral.sh/uv/) 和 Node.js（打包前端用）。在仓库根目录：
+装好 pystepmap（`uv tool install pystepmap` 或 `pip install pystepmap`，包里带着前端）之后：
 
 ```bash
-uv sync                                  # 后端和引擎
-cd web && npm install && npm run build   # 打包前端到 web/dist（第一次，和前端代码更新以后）
-cd .. && uv run pystepmap serve            # 启动平台，自动打开 http://127.0.0.1:5179
+pystepmap serve   # 启动平台，自动打开 http://127.0.0.1:5179
 ```
+
+从源码仓库运行（改 pystepmap 自己）见 [开发](development.md#从源码运行)。
 
 `pystepmap serve` 的选项：`--port 端口`（默认 5179；被占用时说明一句并以退出码 2 结束）、`--no-open`（不自动打开
 浏览器）。按 Ctrl+C 停止。打开页面后点"添加第一个项目"，填本机上一个 Python 项目的绝对路径（可以用 `~` 开头），
@@ -171,4 +171,4 @@ cd .. && uv run pystepmap serve            # 启动平台，自动打开 http://
 PYSTEPMAP_HOME=~/pystepmap-try uv run pystepmap serve
 ```
 
-前端默认取仓库里的 `web/dist`，可用环境变量 `PYSTEPMAP_WEB_DIST` 指定别的目录；没有打包时首页说明怎么打包。
+前端用包里带的那份；从源码仓库运行时取仓库里的 `web/dist`。可用环境变量 `PYSTEPMAP_WEB_DIST` 指定别的目录；没有打包时首页说明怎么打包。

@@ -1,0 +1,119 @@
+# 发布三个包（pystepmap、pystepmap-core、pystepkit）。见 docs/development.md「发布到 PyPI」。
+# - 推 v* 标签：打包、检查，发到 PyPI
+# - 在 Actions 页面手动运行：同样打包、检查，发到 TestPyPI（先试一遍）
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 核对版本号（标签、三个包、pystepmap-core 的依赖版本、两处 __version__）
+        run: |
+          python3 - <<'EOF'
+          import os, re, sys, tomllib
+          from pathlib import Path
+
+          found = {}
+          for p in ("core/pyproject.toml", "kit/pystepkit/pyproject.toml", "server/pyproject.toml"):
+              found[p] = tomllib.loads(Path(p).read_text(encoding="utf-8"))["project"]["version"]
+          deps = tomllib.loads(Path("server/pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+          found["server/pyproject.toml 依赖的 pystepmap-core"] = next(
+              d for d in deps if d.startswith("pystepmap-core==")).split("==", 1)[1].strip()
+          for p in ("core/src/pystepmap/__init__.py", "server/src/pystepmap_server/__init__.py"):
+              found[p] = re.search(r'__version__ = "([^"]+)"', Path(p).read_text(encoding="utf-8")).group(1)
+          ref = os.environ["GITHUB_REF"]
+          if ref.startswith("refs/tags/v"):
+              found["标签"] = ref.removeprefix("refs/tags/v")
+          for k, v in found.items():
+              print(f"{v:>12}  {k}")
+          if len(set(found.values())) != 1:
+              sys.exit("版本号不一致")
+          EOF
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 打包前端
+        working-directory: web
+        run: npm ci && npm run build
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: 打包（每个包先打源码包，再从源码包打 wheel）
+        env:
+          PYSTEPMAP_REQUIRE_WEB: "1"
+        run: uv build --all-packages -o dist && ls -l dist
+
+      - name: 在干净的环境里装一遍，冒烟检查
+        run: |
+          uv venv -p 3.12 /tmp/smoke
+          uv pip install --python /tmp/smoke/bin/python dist/*.whl
+          /tmp/smoke/bin/pystepmap check examples/transfer
+          /tmp/smoke/bin/pystepmap analyze examples/transfer -o /tmp/transfer.json
+          cd /tmp && /tmp/smoke/bin/python - <<'EOF'
+          from pathlib import Path
+
+          import pystepkit
+          from pystepmap.kit import asset_sources
+          from pystepmap_server.app import default_web_dist
+
+          site = Path(pystepkit.__file__).resolve().parents[1]
+          assets = asset_sources()
+          web = default_web_dist()
+          assert all(p.is_relative_to(site) and p.is_file() for p in assets.values()), assets
+          assert web.is_relative_to(site) and (web / "index.html").is_file(), web
+          print("约束套件", len(assets), "个文件、前端都在包里：", site)
+          EOF
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  pypi:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/pystepmap/
+    permissions:
+      id-token: write  # Trusted Publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  testpypi:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/pystepmap/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true  # 同一个版本号在 TestPyPI 上多试几次

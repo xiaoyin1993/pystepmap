@@ -46,10 +46,12 @@ uv run pystepmap analyze examples/transfer -o /tmp/transfer.json
 想让 Claude Code 在另一个项目里也按这套约束写流程代码时：
 
 ```bash
-uv run pystepmap kit install /路径/到/你的项目            # 先列出要写的文件，回答 y 才写
-uv run pystepmap kit install /路径/到/你的项目 --dry-run  # 只看要写什么
-uv run pystepmap kit uninstall /路径/到/你的项目          # 照清单撤销
+pystepmap kit install /路径/到/你的项目            # 先列出要写的文件，回答 y 才写
+pystepmap kit install /路径/到/你的项目 --dry-run  # 只看要写什么
+pystepmap kit uninstall /路径/到/你的项目          # 照清单撤销
 ```
+
+`pystepmap` 是装好的命令（`uv tool install pystepmap`）；在 pystepmap 源码仓库里运行时前面加 `uv run`。
 
 它往目标项目里写这些（这是 pystepmap 唯一往别的项目写文件的功能，只在你运行这条命令时发生）：
 
@@ -68,6 +70,6 @@ uv run pystepmap kit uninstall /路径/到/你的项目          # 照清单撤�
 - 加 `--local-settings` 把钩子写进 `.claude/settings.local.json`：钩子命令里是本机 pystepmap 的绝对路径，项目有别的协作者时用它，免得入库的 settings.json 里是一条别人跑不起来的钩子。
 - 加 `--pre-commit` 同时装 git 的提交前检查；已经有提交前钩子、或设了 `core.hooksPath` 的仓库不装，只说明怎么接。
 - 钩子和 MCP 用的是运行这条命令的那个 pystepmap 的绝对路径；`--command "…"` 可以换。
-- 标记包 pystepkit 不替你装：在目标项目的环境里自己装上（现在还没有发布到 PyPI，用本机路径：
-  `uv add --editable <本仓库>/kit/pystepkit`）。MCP 需要装了平台后端的 pystepmap（本仓库 `uv sync` 之后就有）。
+- 标记包 pystepkit 不替你装：在目标项目的环境里自己装上（`uv add pystepkit` 或 `pip install pystepkit`）。MCP 需要
+  完整的 pystepmap（`uv tool install pystepmap` 或 `pip install pystepmap`；只装了 `pystepmap-core` 时没有）。
 - 装好后重启 Claude Code。

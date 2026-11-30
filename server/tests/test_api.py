@@ -68,7 +68,7 @@ def test_health(client):
     r = client.get("/api/health")
     assert r.status_code == 200
     assert r.json() == {"ok": True, "version": SERVER_VERSION, "engine_version": ENGINE_VERSION}
-    assert SERVER_VERSION == importlib.metadata.version("pystepmap-server")  # 手写的版本号和包的一致
+    assert SERVER_VERSION == importlib.metadata.version("pystepmap")  # 手写的版本号和包的一致
 
 
 def test_add_and_list_projects(client, transfer, home):

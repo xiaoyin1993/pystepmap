@@ -1,16 +1,35 @@
 [project]
-name = "pystepmap-server"
+# 发布名是 pystepmap：pip install pystepmap 装上全部（分析引擎、命令行、平台、MCP 服务、标记包）
+name = "pystepmap"
 version = "0.1.0"
-description = "pystepmap 平台后端：项目存储、添加 / 重新分析 / 删除项目的流程、HTTP 接口、pystepmap serve"
+description = "把 Python 后端静态分析成业务流程图：本机平台、命令行和给 Claude Code 用的 MCP 服务"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
-    "pystepmap-core",
-    "pystepkit",
+    "pystepmap-core==0.1.0",  # 和引擎一起发版，版本号一致
+    "pystepkit>=0.1.0",
     "fastapi",
     "uvicorn",
     "mcp>=2.3.0",
 ]
+keywords = ["flowchart", "static-analysis", "workflow", "fastapi", "celery", "mcp", "claude-code"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Documentation",
+]
+
+[project.urls]
+Homepage = "https://github.com/xiaoyin1993/pystepmap"
+Repository = "https://github.com/xiaoyin1993/pystepmap"
+
+# 命令在 pystepmap-core 里实现；这里再声明一次，uvx pystepmap / uv tool install pystepmap 才有这条命令
+#（uv 只装主包自己声明的命令）
+[project.scripts]
+pystepmap = "pystepmap.cli:main"
 
 [dependency-groups]
 dev = ["httpx2"]
@@ -25,3 +44,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pystepmap_server"]
+
+# 打包好的前端（web/dist）由 hatch_build.py 放进包里
+[tool.hatch.build.hooks.custom]

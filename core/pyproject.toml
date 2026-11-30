@@ -1,10 +1,26 @@
 [project]
 name = "pystepmap-core"
 version = "0.1.0"
-description = "pystepmap 核心：把 Python 后端代码静态分析成流程图"
+description = "pystepmap 的分析引擎和命令行：把 Python 后端代码静态分析成业务流程图（只用标准库）"
+readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = []
+keywords = ["flowchart", "static-analysis", "workflow", "fastapi", "celery"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Documentation",
+]
+
+[project.urls]
+Homepage = "https://github.com/xiaoyin1993/pystepmap"
+Repository = "https://github.com/xiaoyin1993/pystepmap"
+
+[project.scripts]
+pystepmap = "pystepmap.cli:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -13,16 +29,5 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/pystepmap"]
 
-# 约束套件（pystepmap kit install 装进别的项目的文件）：仓库里它们在自己用的位置，打包时放进包里
-[tool.hatch.build.targets.wheel.force-include]
-"../.claude/skills/flow-style/SKILL.md" = "pystepmap/kit_assets/SKILL.md"
-"../.claude/skills/flow-style/dbos.md" = "pystepmap/kit_assets/dbos.md"
-"../.claude/skills/flow-style/requirements.md" = "pystepmap/kit_assets/requirements.md"
-"../.claude/skills/flow-style/routes.md" = "pystepmap/kit_assets/routes.md"
-"../examples/transfer/transfer_workflow.py" = "pystepmap/kit_assets/transfer_workflow.py"
-"../kit/hooks/check_edited_file.py" = "pystepmap/kit_assets/check_edited_file.py"
-"../kit/hooks/pre-commit" = "pystepmap/kit_assets/pre-commit"
-"../kit/openspec/flow-rules.yaml" = "pystepmap/kit_assets/openspec-flow-rules.yaml"
-
-[project.scripts]
-pystepmap = "pystepmap.cli:main"
+# 约束套件（pystepmap kit install 装进别的项目的文件）在仓库里各在自己用的位置，打包时由 hatch_build.py 放进包里
+[tool.hatch.build.hooks.custom]

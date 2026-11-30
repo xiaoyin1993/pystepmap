@@ -1,4 +1,4 @@
-"""pystepmap serve 在 core 这一侧：平台后端（pystepmap-server）没装时打印安装提示、退出码 2。core 只依赖标准库，
+"""pystepmap serve 在 core 这一侧：平台后端（pystepmap_server，在发布包 pystepmap 里）没装时打印安装提示、退出码 2。core 只依赖标准库，
 这里不导入后端包。真正启动服务的测试在 server/tests/test_serve.py。"""
 
 import sys

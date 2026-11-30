@@ -270,12 +270,16 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     """启动平台"""
     if not 1 <= args.port <= 65535:
         raise _Stop(f"端口要在 1 到 65535 之间，实际是 {args.port}")
-    try:  # 平台后端是另一个包（pystepmap-server，依赖 FastAPI）：用到时才导入，core 自己只依赖标准库
+    try:  # 平台后端是另一个包（发布名 pystepmap，依赖 FastAPI）：用到时才导入，core 自己只依赖标准库
         from pystepmap_server.cli import serve
     except ModuleNotFoundError as e:
-        raise _Stop(f"没有安装平台后端（缺少 {e.name}）：在 pystepmap 仓库根目录运行 uv sync，再用 uv run pystepmap serve 启动"
-                    "（不用 uv 时：pip install ./server）") from None
+        raise _Stop(_BACKEND_HINT.format(name=e.name, cmd="serve")) from None
     return serve(port=args.port, open_browser=not args.no_open)
+
+
+_BACKEND_HINT = ("没有安装平台后端（缺少 {name}）：只装了 pystepmap-core（分析引擎和命令行）时，用 pip install pystepmap"
+                 "（或 uv tool install pystepmap）装上平台和 MCP 服务；从源码仓库运行时在仓库根目录运行 uv sync，"
+                 "再用 uv run pystepmap {cmd} 启动")
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
@@ -283,8 +287,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     try:  # 和 serve 一样用到时才导入后端（它依赖 MCP SDK）；导入失败的提示只写标准错误，标准输出留给协议
         from pystepmap_server.mcp_server import run
     except ModuleNotFoundError as e:
-        raise _Stop(f"没有安装平台后端（缺少 {e.name}）：在 pystepmap 仓库根目录运行 uv sync，再用 uv run pystepmap mcp 启动"
-                    "（不用 uv 时：pip install ./server）") from None
+        raise _Stop(_BACKEND_HINT.format(name=e.name, cmd="mcp")) from None
     return run()
 
 

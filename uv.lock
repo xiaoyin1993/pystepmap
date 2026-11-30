@@ -9,8 +9,8 @@ resolution-markers = [
 [manifest]
 members = [
     "pystepkit",
+    "pystepmap",
     "pystepmap-core",
-    "pystepmap-server",
     "pystepmap-workspace",
 ]
 
@@ -561,12 +561,7 @@ version = "0.1.0"
 source = { editable = "kit/pystepkit" }
 
 [[package]]
-name = "pystepmap-core"
-version = "0.1.0"
-source = { editable = "core" }
-
-[[package]]
-name = "pystepmap-server"
+name = "pystepmap"
 version = "0.1.0"
 source = { editable = "server" }
 dependencies = [
@@ -595,6 +590,11 @@ requires-dist = [
 dev = [{ name = "httpx2" }]
 
 [[package]]
+name = "pystepmap-core"
+version = "0.1.0"
+source = { editable = "core" }
+
+[[package]]
 name = "pystepmap-workspace"
 version = "0.0.0"
 source = { virtual = "." }
@@ -603,8 +603,8 @@ source = { virtual = "." }
 dev = [
     { name = "httpx2" },
     { name = "pystepkit" },
+    { name = "pystepmap" },
     { name = "pystepmap-core" },
-    { name = "pystepmap-server" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -615,8 +615,8 @@ dev = [
 dev = [
     { name = "httpx2" },
     { name = "pystepkit", editable = "kit/pystepkit" },
+    { name = "pystepmap", editable = "server" },
     { name = "pystepmap-core", editable = "core" },
-    { name = "pystepmap-server", editable = "server" },
     { name = "pytest" },
     { name = "ruff" },
 ]

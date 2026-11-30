@@ -67,31 +67,29 @@ AI 改代码之前先查这一行在哪条流程的哪一步，改完重新分�
 
 ## 快速开始
 
-需要 Python 3.12 及以上和 [uv](https://docs.astral.sh/uv/)；用平台看图还需要 Node.js 20.19+ 或 22.12+（打包前端用）。
+需要 Python 3.12 及以上。
 
 ```bash
-git clone https://github.com/xiaoyin1993/pystepmap.git
-cd pystepmap
-uv sync
+uv tool install pystepmap      # 或者：pip install pystepmap
 ```
+
+包里带着平台的前端，不用装 Node.js。改 pystepmap 自己、从源码运行见 [开发](docs/development.md)。
 
 ### 1. 打开平台，看示例项目
 
 ```bash
-cd web && npm install && npm run build && cd ..
-cp -R examples/transfer ~/transfer-try   # 在拷贝上试，仓库里这份保持不动
-uv run pystepmap serve                   # 自动打开 http://127.0.0.1:5179
+git clone https://github.com/xiaoyin1993/pystepmap.git
+cp -R pystepmap/examples/transfer ~/transfer-try   # 示例项目在仓库里；在拷贝上试，仓库里这份保持不动
+pystepmap serve                                    # 自动打开 http://127.0.0.1:5179
 ```
 
-点"添加第一个项目"，填 `~/transfer-try`。照 [`examples/transfer/README.md`](examples/transfer/README.md) 可以试一遍
-改一处流程看差异、运行测试看路径。
+点"添加第一个项目"，填 `~/transfer-try`（或者直接填你自己的 Python 项目）。照
+[`examples/transfer/README.md`](examples/transfer/README.md) 可以试一遍改一处流程看差异、运行测试看路径。
 
 ### 2. 接入 Claude Code
 
-在 pystepmap 仓库根目录运行一次：
-
 ```bash
-claude mcp add --scope user pystepmap -- uv run --project "$(pwd)" pystepmap mcp
+claude mcp add --scope user pystepmap -- pystepmap mcp
 ```
 
 之后在任何项目里打开 Claude Code 都能用；输入 `/mcp` 看到 pystepmap 就是连上了。
@@ -99,9 +97,21 @@ claude mcp add --scope user pystepmap -- uv run --project "$(pwd)" pystepmap mcp
 ### 3. 只用命令行
 
 ```bash
-uv run pystepmap analyze /path/to/project -o graph.json   # 输出图，摘要打印到终端
-uv run pystepmap check /path/to/project                   # 编排约束检查
+pystepmap analyze /path/to/project -o graph.json   # 输出图，摘要打印到终端
+pystepmap check /path/to/project                   # 编排约束检查
 ```
+
+### 给代码打标记（可选）
+
+不打标记也能分析。想要全中文的节点标题、让 AI 写的流程遵守编排约束时，在你的项目里装标记包，再装约束套件
+（见 [约束套件](docs/kit.md)）：
+
+```bash
+uv add pystepkit               # 或者：pip install pystepkit；零依赖，只给函数挂属性
+pystepmap kit install .        # 往项目里写 skill、编辑后的钩子和 MCP 配置，先列出要写什么，回答 y 才写
+```
+
+第 2 步已经在用户级配过 MCP 时，`kit install` 加 `--no-mcp`，免得项目里再写一份。
 
 ## 认得出哪些入口
 
@@ -122,7 +132,6 @@ uv run pystepmap check /path/to/project                   # 编排约束检查
 - 代码全写在文件顶层、没有放进函数里的脚本画不出流程（让 AI 把过程放进 `def main()`）。
 - 没有标记时，节点的标题是代码原文（`total > 5000`）或函数的文档注释；想要全中文的标题，让 AI 按
   [约束套件](docs/kit.md) 的写法打标记。
-- 还没有发布到 PyPI：从源码仓库安装和运行。
 
 ## 文档
 
@@ -137,9 +146,9 @@ uv run pystepmap check /path/to/project                   # 编排约束检查
 
 ## 仓库结构
 
-- `core/`：分析引擎、命令行 `pystepmap`、pytest 记录插件
-- `kit/pystepkit/`：给业务代码打流程标记的装饰器，零依赖、运行时零开销
-- `server/`：本机平台的后端和给 Claude Code 用的 MCP 服务
+- `core/`（发布为 `pystepmap-core`）：分析引擎、命令行 `pystepmap`、pytest 记录插件
+- `kit/pystepkit/`（发布为 `pystepkit`）：给业务代码打流程标记的装饰器，零依赖、运行时零开销
+- `server/`（发布为 `pystepmap`，依赖上面两个）：本机平台的后端和给 Claude Code 用的 MCP 服务
 - `web/`：平台的前端（Vue 3 + Vue Flow）
 
 ## 许可证

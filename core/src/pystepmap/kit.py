@@ -16,7 +16,7 @@
 已有的 .claude/settings.json、.mcp.json 只加自己的那一项，别的不动；不是合法 JSON 时什么都不写。已有的同名文件
 （skill、脚本）内容不一样时不覆盖，除非是上一次自己装的（清单里的 sha256 对得上）。撤销时只删内容没被改过的文件。
 
-钩子和 MCP 用的命令是运行这条命令的那个 pystepmap 的绝对路径（--command 可以换，比如发布之后的 "uvx pystepmap"）。
+钩子和 MCP 用的命令是运行这条命令的那个 pystepmap 的绝对路径（--command 可以换，比如 "uvx pystepmap"）。
 pystepkit（标记包）不替项目安装：只说明怎么装。只用标准库。
 """
 
@@ -230,8 +230,8 @@ def plan_install(root: Path, command: list[str] | None = None, pre_commit: bool 
         plan.skip_mcp = True
         plan.notes.append(f"--no-mcp：没有碰 {MCP_FILE}。skill 里说的 pystepmap MCP 用你已经配好的那个（比如用户级的）；"
                           "还没配过的话，find_nodes、get_flow、diff_flows 这些工具用不了")
-    plan.notes.append("标记包 pystepkit 不会替你安装：在项目的环境里装上它（还没有发布到 PyPI 时用本机路径，"
-                      "例如 uv add --editable <pystepmap 仓库>/kit/pystepkit），代码里才能 from pystepkit import workflow, step")
+    plan.notes.append("标记包 pystepkit 不会替你安装：在项目的环境里装上它（uv add pystepkit 或 pip install pystepkit），"
+                      "代码里才能 from pystepkit import workflow, step")
     plan.notes.append("装好后重启 Claude Code（或重新打开这个项目），skill 和钩子才生效" if plan.skip_mcp else
                       "装好后重启 Claude Code（或重新打开这个项目），skill、钩子和 MCP 才生效；MCP 第一次用时在 Claude Code 里同意它")
     return plan
