@@ -43,7 +43,7 @@ import {
 import { canvasRunMarks, running } from '../runstate'
 import { statusClass } from '../requirements'
 import { C, DIFF_COLOR, END_COLOR, FN_KIND_NAME, MAP_ZOOM } from '../theme'
-import { screenRect, viewportAfterChange } from '../viewport'
+import { focusTop, screenRect, viewportAfterChange } from '../viewport'
 import CanvasStatus from './CanvasStatus.vue'
 import DiffBar from './DiffBar.vue'
 import RunBar from './RunBar.vue'
@@ -240,14 +240,14 @@ function keepAnchor(a: Anchor, p: Positioned) {
   void vf.setViewport(t, r.mode === 'reveal' ? { duration: dur(300) } : undefined)
 }
 
-function focusBox(id: string) {
+/** 对准一个元素：纵向按 focusTop 放它的上边（比屏幕高的卡片露出上部；lead 时上面留出前面的节点），横向居中、太宽的露出左边 */
+function focusBox(id: string, lead = false) {
   const b = layout.value?.boxes[id]
   if (!b) return
-  const { h } = paneSize()
+  const { w, h } = paneSize()
   const zoom = Math.max(vf.getViewport().zoom, 0.8)
-  // 比屏幕高的卡片：对准它的上部（标题栏和开头几个节点）
-  const cy = b.height * zoom > h * 0.8 ? b.y + (h * 0.42) / zoom : b.y + b.height / 2
-  void vf.setCenter(b.x + Math.min(b.width, (paneSize().w * 0.9) / zoom) / 2, cy, { zoom, duration: dur(450) })
+  const cy = b.y + (h / 2 - focusTop(b.height * zoom, h, lead)) / zoom
+  void vf.setCenter(b.x + Math.min(b.width, (w * 0.9) / zoom) / 2, cy, { zoom, duration: dur(450) })
 }
 
 /** 打开变更记录之前的视口：回到现在、还是原来那条线和展开状态时放回去（layoutReason 为 back） */
@@ -295,7 +295,7 @@ watch(canvasCommand, (cmd) => {
   if (!cmd) return
   if (cmd.type === 'fit') void vf.fitView({ padding: '24px', duration: dur(300), minZoom: 0.02 })
   else if (cmd.type === 'peek') peekBox(cmd.id)
-  else focusBox(cmd.id)
+  else focusBox(cmd.id, cmd.lead)
 })
 
 // ---------------------------------------------------------------------------------------------------------------

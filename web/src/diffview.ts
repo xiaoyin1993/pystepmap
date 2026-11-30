@@ -757,7 +757,10 @@ export function projectDiffNote(dv: FlowDiffView): { text: string; ackHere: bool
 // 画布上的标注
 
 export interface ViewMarks {
-  /** 画布节点 id → 新增 / 改动 */
+  /**
+   * 画布节点 id → 新增 / 改动。钻入着的步骤（换成了钻入链，画布上没有这个节点）也在里面，键是它原来的节点 id：
+   * 链上第一张卡片的标题栏、详情栏按它标（卡片自己的标记说的是被调函数）
+   */
   nodes: Map<string, Mark>
   /** 新增的连线（画布连线 id） */
   edges: Set<string>
@@ -771,7 +774,7 @@ export interface ViewMarks {
   cardStops: Map<string, number>
   /** 卡片 id → 它的函数是新增的 / 自己的节点改了 / 只是调用的函数变了（goto 卡片不标） */
   cards: Map<string, Mark | 'callee'>
-  /** 只因为调用的函数变了才标"改动"的节点（画布节点 id） */
+  /** 只因为调用的函数变了才标"改动"的节点（画布节点 id；钻入着的步骤同 nodes） */
   callee: Set<string>
 }
 
@@ -830,7 +833,9 @@ export function viewMarks(view: LineView | null, dv: FlowDiffView, graph: Projec
     const st = dv.functionStatus.get(c.fn) ?? (dv.calleeOnly.has(c.fn) ? 'callee' : undefined)
     if (st) out.cards.set(c.id, st)
   }
-  for (const n of view.nodes) {
+  // 钻入着的步骤：每条钻入链一个（链上的卡片 anchor 都是它）
+  const drilled = view.cards.flatMap((c) => (c.kind === 'drill' && c.anchor && c.chainIndex === 0 ? [c.anchor] : []))
+  for (const n of [...view.nodes, ...drilled]) {
     const fn = cardFn.get(n.card)
     if (!fn) continue
     const m = dv.nodeMarks.get(fn)?.get(n.key)

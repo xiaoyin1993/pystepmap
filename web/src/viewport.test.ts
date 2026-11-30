@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { REVEAL_SIDE, isOnScreen, screenRect, viewportAfterChange, type Viewport } from './viewport'
+import { REVEAL_SIDE, focusTop, isOnScreen, screenRect, viewportAfterChange, type Viewport } from './viewport'
 
 const pane = { width: 1000, height: 800 }
+
+describe('focusTop：对准一个元素时它的上边放在屏幕的哪里', () => {
+  it('放得下的居中；比屏幕高八成的露出上部（上边在 8% 处）', () => {
+    expect(focusTop(200, 800, false)).toBe(300)
+    expect(focusTop(700, 800, false)).toBeCloseTo(64)
+  })
+
+  it('lead（定位到一张卡片）：上边至少在三成处，上面留出它前面的节点；矮的照旧居中', () => {
+    expect(focusTop(2000, 800, true)).toBe(240)
+    expect(focusTop(500, 800, true)).toBe(240)
+    expect(focusTop(100, 800, true)).toBe(350)
+  })
+})
 
 describe('改了展开状态之后的视口', () => {
   // 一段折叠区域的入口在画布坐标 (400, 1000)，收起后占位在 (380, 1000)

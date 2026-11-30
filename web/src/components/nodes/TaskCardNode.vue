@@ -3,7 +3,9 @@
 // 标题栏：标题一行、函数名一行；折叠的卡片多一行摘要。点标题栏展开 / 折叠（钻入卡片是收回）。
 // 展开的卡片是容器：里面的节点、连线由画布另外画在它上面。
 // 和对比基准比：新增的函数在右上角标"新增"、绿色外圈；函数自己的节点改了时折叠着的卡片有琥珀色外圈；折叠着的
-// 卡片里有这条线的几处变化时右上角写几处（只是调用的函数变了的不画外圈，只写数）（state.ts 的 marks）。
+// 卡片里有这条线的几处变化时右上角写几处（只是调用的函数变了的不画外圈，只写数）（state.ts 的 marks）。钻入卡片
+// 代替的那个步骤自己是新增 / 改动的：钻入链第一张卡片的左上角标"新增步骤 / 步骤有改动"（卡片的外圈、右上角说的是
+// 被调函数，步骤自己的标记钻入后只有这里看得到）。
 // 运行路径页签：选中的测试没执行过这个函数时整张卡片变暗；收起的卡片里执行过时左上角一个蓝点（canvasRunMarks）。
 // 钻入卡片：一个步骤可以同时钻入它调用的几个函数（钻入链，一个函数一张）。这个步骤还调用了没展开的函数时，链上每张
 // 卡片的标题栏右边有"再展开 N 个"：下拉列出没展开的，选一个就在链上加一张（两个以上时还可以"都展开"）。没展开的
@@ -33,6 +35,16 @@ const actionLabel = computed(() => {
 const status = computed(() => marks.value.cards.get(c.value.id) ?? null)
 /** 折叠着时里面几处变化；新增的函数只标"新增" */
 const inside = computed(() => (status.value === 'added' ? 0 : (marks.value.counts.get(c.value.id) ?? 0)))
+/** 钻入链的第一张：被代替的那个步骤自己和对比基准比 */
+const stepId = computed(() => (c.value.kind === 'drill' && c.value.chainIndex === 0 ? (c.value.anchor?.id ?? null) : null))
+const stepMark = computed(() => (stepId.value ? (marks.value.nodes.get(stepId.value) ?? null) : null))
+const stepTip = computed(() =>
+  stepMark.value === 'added'
+    ? '钻入的这个步骤是对比基准之后新增的（卡片里是它调用的函数）'
+    : stepId.value && marks.value.callee.has(stepId.value)
+      ? '钻入的这个步骤调用的函数变了'
+      : '钻入的这个步骤和对比基准比改动过（详情栏里有原来的样子）',
+)
 
 const runCls = computed(() => runNodeClasses(canvasRunMarks.value, c.value.id, 'card'))
 const uncInside = computed(() => canvasRunMarks.value.uncoveredInside.get(c.value.id) ?? null)
@@ -138,6 +150,9 @@ function onHead() {
         <Icon :name="c.expanded ? 'chevron-up' : 'chevron-down'" :size="12" :stroke="2.6" />
       </span>
     </div>
+    <span v-if="stepMark" class="fm-mark at-left" :class="`fm-mark-${stepMark}`" data-tip-skip :title="stepTip">{{
+      stepMark === 'added' ? '新增步骤' : '步骤有改动'
+    }}</span>
     <span v-if="status === 'added'" class="fm-mark fm-mark-added" data-tip-skip title="对比基准之后新增的函数">新增</span>
     <span
       v-if="inside"

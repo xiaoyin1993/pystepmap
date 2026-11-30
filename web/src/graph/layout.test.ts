@@ -770,3 +770,47 @@ describe('分支的左右', () => {
     }, 300_000)
   }
 })
+
+// 主线（从开始到正常结局最长的那条路，collapse.ts 的主干）画成一条竖直的线：主线上相邻两个节点的中心对齐、中间那条
+// 连线不拐弯。两端都是节点时才比（一端是折叠占位、钻入卡片时那一段不算）。
+function trunkBends(view: LineView, p: Positioned): string[] {
+  const leaf = new Set(view.nodes.map((n) => n.id))
+  const out: string[] = []
+  for (const e of view.edges) {
+    if (!e.trunk || !leaf.has(e.src) || !leaf.has(e.dst)) continue
+    const a = p.boxes[e.src]
+    const b = p.boxes[e.dst]
+    const pts = p.edges[e.id].points
+    const dx = Math.abs(a.x + a.width / 2 - (b.x + b.width / 2))
+    const bent = pts.some((pt) => Math.abs(pt.x - pts[0].x) > 1)
+    if (dx > 1 || bent) out.push(`${e.id}：${bent ? '连线拐弯' : ''}${bent && dx > 1 ? '、' : ''}${dx > 1 ? `两端中心差 ${dx.toFixed(0)} 像素` : ''}`)
+  }
+  return out
+}
+
+describe('主线是一条竖直的线', () => {
+  const fixtures: (readonly [string, ProjectGraph])[] = [
+    ['transfer.json（夹具）', transfer],
+    ['mini（夹具）', mini],
+    ['shapes（夹具）：nested', nestedProject],
+    ['shapes（夹具）：tricky', trickyProject],
+    ['shapes（夹具）：fin', finProject],
+    ['shapes（夹具）：shared', sharedProject],
+  ]
+  for (const [file, project] of fixtures) {
+    it(`${file}：默认视图和全部展开时，主线上相邻两个节点中心对齐、连线不拐弯`, async () => {
+      const problems: string[] = []
+      for (const l of project.lines) {
+        const sid = l.sid || `line:${l.id}`
+        for (const [name, state] of [
+          ['默认', emptyState()],
+          ['全部展开', expandAllState(project, sid)],
+        ] as const) {
+          const view = buildLineView(project, sid, state)
+          for (const msg of trunkBends(view, await laidOut(view))) problems.push(`${sid} ${name}：${msg}`)
+        }
+      }
+      expect(problems).toEqual([])
+    })
+  }
+})

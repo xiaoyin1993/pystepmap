@@ -410,6 +410,19 @@ describe('viewMarks：画布上的标注', () => {
     expect(m.nodes.get(`${flowCard}/cond:n2`)).toBe('added')
   })
 
+  it('钻入着的步骤（换成了钻入链）：它自己的标记照样在，键是原来的节点 id（链上第一张卡片的标题栏按它标）', () => {
+    const step = `${rootCard}/step:n2`
+    const drill = `${step}>${SID.load}`
+    const v = buildLineView(graph, L.sid, setOpen(emptyState(), 'drills', drill, true))
+    expect(v.nodes.some((n) => n.id === step)).toBe(false)
+    expect(drillChainOf(v, step).map((c) => c.id)).toEqual([drill])
+    const m = viewMarks(v, dv, graph, lineChangeList(dv, graph, L.sid))
+    expect(m.nodes.get(step)).toBe('changed')
+    expect(m.callee.has(step)).toBe(false)
+    // 被调函数 load 自己没变：卡片不标
+    expect(m.cards.has(drill)).toBe(false)
+  })
+
   it('没有视图、没有差异：全空', () => {
     const m = viewMarks(null, dv, graph, [])
     expect(m.nodes.size + m.edges.size + m.counts.size + m.cards.size).toBe(0)

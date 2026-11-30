@@ -1,4 +1,4 @@
-// 改了展开状态之后视口怎么动（纯函数，viewport.test.ts）。画布（FlowCanvas）排好后调用它。
+// 视口怎么动（纯函数，viewport.test.ts）：改了展开状态之后（画布 FlowCanvas 排好后调用）、对准一个元素时。
 
 import type { Box } from './graph'
 
@@ -23,6 +23,17 @@ export function screenRect(b: Box, vp: Viewport): Box {
 export const MIN_VISIBLE = 8
 /** 拉回屏幕时左右留的边 */
 export const REVEAL_SIDE = 24
+
+/**
+ * 对准一个元素（"上一处 / 下一处"、跳到卡片……）时它的上边放在屏幕的哪里（距画布区域顶部的像素）。height 是它在
+ * 屏幕上的高度，paneHeight 是画布区域的高度。放得下的居中；比屏幕高八成的露出上部（标题栏和开头几个节点）。lead：
+ * 定位到的是一张卡片（钻入着的步骤、整个函数），上边至少放到三成处，上面留出它前面的节点，看得出它在流程的哪里。
+ */
+export function focusTop(height: number, paneHeight: number, lead: boolean): number {
+  const centered = (paneHeight - height) / 2
+  if (lead) return Math.max(paneHeight * 0.3, centered)
+  return height > paneHeight * 0.8 ? paneHeight * 0.08 : centered
+}
 
 /** 屏幕上的矩形和画布区域有没有重叠到 MIN_VISIBLE 以上 */
 export function isOnScreen(r: Box, pane: PaneSize): boolean {

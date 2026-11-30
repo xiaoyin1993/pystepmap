@@ -354,7 +354,7 @@ const BASE_OPTIONS: Record<string, string> = {
   'elk.layered.cycleBreaking.strategy': 'DEPTH_FIRST',
   // 回边从源节点下方绕到目标节点上方，不和顺着往下的连线混在一起
   'elk.layered.feedbackEdges': 'true',
-  // 长链保持竖直：BRANDES_KOEPF 会让几十层的主干一路往右漂，画布宽一倍；LINEAR_SEGMENTS 最窄
+  // 顶层（任务卡片之间）：BRANDES_KOEPF 会让卡片一路往右漂，画布宽一倍；LINEAR_SEGMENTS 最窄。卡片里另见 containerOptions
   'elk.layered.nodePlacement.strategy': 'LINEAR_SEGMENTS',
   'elk.layered.edgeLabels.sideSelection': 'ALWAYS_DOWN',
   'elk.edgeLabels.inline': 'false',
@@ -377,6 +377,9 @@ function containerOptions(): Record<string, string> {
   const m = METRICS.card
   return {
     ...BASE_OPTIONS,
+    // 卡片里（函数图）：主线拉成一条竖直的线。NETWORK_SIMPLEX 照顾连线的直度优先级（主线的连线给了，见 toElkGraph），
+    // LINEAR_SEGMENTS 不管它，主线几乎每过一个分支就左右错开一截（process_inbound_email 的主线 32 段里错开 22 段）
+    'elk.layered.nodePlacement.strategy': 'NETWORK_SIMPLEX',
     'elk.padding': `[top=${cardHeaderHeight() + m.inner},left=${m.inner},bottom=${m.inner},right=${m.inner}]`,
   }
 }
@@ -441,7 +444,7 @@ function toElkGraph(view: LineView, widen: Map<string, number>, via: Set<string>
     const start = startOf.get(n.card)
     if (n.implicit === 'uncaught' && start) {
       // "未捕获异常退出"没有入边（任何节点都可能从这里离开）：放在第一层，和开始节点并排在卡片的第一行。
-      // （elkjs 0.12 不理会 inLayerSuccOf / inLayerPredOf，左右由 ELK 定，实际数据里都在开始节点左边。）
+      // （elkjs 0.12 不理会 inLayerSuccOf / inLayerPredOf，在开始节点的左边还是右边由 ELK 定。）
       elkNode.layoutOptions = { 'elk.layered.layering.layerConstraint': 'FIRST' }
     }
     childrenOf(n.card).push(elkNode)
@@ -468,41 +471,78 @@ function toElkGraph(view: LineView, widen: Map<string, number>, via: Set<string>
   // 2. 这些出边的终点（节点、折叠占位、钻入卡片）在同一行里的左右按 branchKeys 给的先后（elk.position，
   //    semiInteractive 只排给了先后的，别的照旧由 ELK 排）；
   // 3. 终点比同一节点别的分支终点靠下的长分支（via，第二遍排版时才有），经过一个排好先后的中转点。
+  //
+  // 主线拉直（见 containerOptions、straightness）：主线上的节点，往下的入边都进上边正中的一个入口（汇合点的几条
+  // 线汇到一点），回边各开一个入口排在它左边、右边补同样多的空端口；派发连线从右边出去。不这样的话 ELK 把入边、回边、
+  // 派发连线和往下的出边在上下边上均匀排开，主线的连线是直的，节点却被挤到一边。
   const ported = branchPorts(view)
+  const entered = trunkEntries(view)
   const portOf = new Map<string, string>()
   const portIndex = new Map<string, number>()
+  /** 连线 id → 终点那头的端口（主线上节点的入口） */
+  const entryOf = new Map<string, string>()
+  /** 派发连线 id → 起点那头的端口 */
+  const linkPortOf = new Map<string, string>()
   const selfPorts = new Map<string, { out: string; in: string }>()
-  for (const [src, ordered] of ported) {
-    const elkNode = leafNodes.get(src)!
-    const slots = portSlots(ordered)
-    const last = slots.length - 1
-    const port = (id: string, side: string, index: number) => ({
-      id,
-      width: 0,
-      height: 0,
-      layoutOptions: { 'elk.port.side': side, 'elk.port.index': String(index) },
-    })
-    // FIXED_ORDER 的端口序号按顺时针数（上边从左往右、右边从上往下、下边从右往左、左边从下往上）：
-    // 下边上最左边的序号最大
-    elkNode.ports = slots.map((e, i) => {
-      const id = e ? `${e.id}#port` : `${src}#pad${i}`
-      if (e) {
-        portOf.set(e.id, id)
-        portIndex.set(e.id, i)
+  const port = (id: string, side: string, index: number) => ({
+    id,
+    width: 0,
+    height: 0,
+    layoutOptions: { 'elk.port.side': side, 'elk.port.index': String(index) },
+  })
+  for (const n of view.nodes) {
+    const hasEntry = entered.has(n.id)
+    const ordered = ported.get(n.id)
+    if (!hasEntry && !ordered) continue
+    const elkNode = leafNodes.get(n.id)!
+    const ports: NonNullable<ElkNode['ports']> = []
+    // FIXED_ORDER 的端口序号按顺时针数：上边从左往右、右边从上往下、下边从右往左、左边从下往上
+    let next = 0
+    if (hasEntry) {
+      const backs = view.edges.filter((e) => e.dst === n.id && e.back && e.src !== e.dst)
+      for (const e of backs) {
+        const id = `${e.id}#back`
+        ports.push(port(id, 'NORTH', next++))
+        entryOf.set(e.id, id)
       }
-      return port(id, 'SOUTH', last - i)
-    })
+      const id = `${n.id}#entry`
+      ports.push(port(id, 'NORTH', next++))
+      for (const e of view.edges) if (e.dst === n.id && !e.back && e.src !== e.dst) entryOf.set(e.id, id)
+      for (let i = 0; i < backs.length; i++) ports.push(port(`${n.id}#npad${i}`, 'NORTH', next++))
+      for (const l of view.links) {
+        if (l.src !== n.id) continue
+        const lid = `${l.id}#src`
+        ports.push(port(lid, 'EAST', next++))
+        linkPortOf.set(l.id, lid)
+      }
+    }
+    if (ordered) {
+      const slots = portSlots(ordered)
+      const last = slots.length - 1
+      // 下边上最左边的序号最大
+      slots.forEach((e, i) => {
+        const id = e ? `${e.id}#port` : `${n.id}#pad${i}`
+        if (e) {
+          portOf.set(e.id, id)
+          portIndex.set(e.id, i)
+        }
+        ports.push(port(id, 'SOUTH', next + last - i))
+      })
+      next += slots.length
+    }
     // 自环（循环节点指回自己的 loop_back）：没有端口的节点上 ELK 把它画成贴着左边的小圈，有了端口就改成从下边
     // 绕到上边的大圈；给它在左边开一进一出两个端口（出在上、进在下），照旧画成左边的小圈
-    let next = last + 1
     for (const e of view.edges) {
-      if (e.src !== src || e.dst !== src) continue
+      if (e.src !== n.id || e.dst !== n.id) continue
       const p = { in: `${e.id}#in`, out: `${e.id}#out` }
-      elkNode.ports.push(port(p.in, 'WEST', next++), port(p.out, 'WEST', next++))
+      ports.push(port(p.in, 'WEST', next++), port(p.out, 'WEST', next++))
       selfPorts.set(e.id, p)
     }
+    elkNode.ports = ports
     elkNode.layoutOptions = { ...elkNode.layoutOptions, 'elk.portConstraints': 'FIXED_ORDER' }
   }
+  /** 连线终点那头连到哪：主线上节点的入口，否则节点本身 */
+  const entry = (e: EdgeView) => entryOf.get(e.id) ?? e.dst
   const keys = branchKeys(view, ported)
   const position = (k: number) => ({ 'elk.position': `(${k},${k})` })
   const elements = new Map<string, ElkNode>(leafNodes)
@@ -528,13 +568,14 @@ function toElkGraph(view: LineView, widen: Map<string, number>, via: Set<string>
       const k = keys.get(e.dst)! + (portIndex.get(e.id)! + 1) / 1000
       childrenOf(e.card).push({ id: w, width: 0, height: 0, layoutOptions: position(k) })
       addEdge(e.card, { id: `${e.id}#pin`, sources: [portOf.get(e.id)!], targets: [w] })
-      addEdge(e.card, { id: `${e.id}#rest`, sources: [w], targets: [e.dst] })
+      addEdge(e.card, { id: `${e.id}#rest`, sources: [w], targets: [entry(e)], layoutOptions: straightness(e) })
       target = w
     }
     const self = selfPorts.get(e.id)
     const edge: ElkExtendedEdge = self
       ? { id: e.id, sources: [self.out], targets: [self.in] }
-      : { id: e.id, sources: [portOf.get(e.id) ?? e.src], targets: [target] }
+      : { id: e.id, sources: [portOf.get(e.id) ?? e.src], targets: [target === e.dst ? entry(e) : target] }
+    edge.layoutOptions = straightness(e)
     if (e.label) {
       const size = labelSize(e.label)
       const label: ElkLabel = {
@@ -550,7 +591,7 @@ function toElkGraph(view: LineView, widen: Map<string, number>, via: Set<string>
     edgeKinds.set(e.id, 'edge')
   }
   for (const l of view.links) {
-    addEdge(null, { id: l.id, sources: [l.src], targets: [l.dst] })
+    addEdge(null, { id: l.id, sources: [linkPortOf.get(l.id) ?? l.src], targets: [l.dst] })
     edgeKinds.set(l.id, 'link')
   }
   return { root, kinds, parents, edgeKinds }
@@ -674,6 +715,20 @@ function portSlots(ordered: EdgeView[]): (EdgeView | null)[] {
   const pad = (k: number) => Array.from({ length: Math.max(0, k) }, () => null)
   return [...pad(right - left), ...ordered, ...pad(left - right)]
 }
+
+/**
+ * 主线上有往下的入边（回边、自环不算）的节点：它们上边正中开一个入口（见 toElkGraph）。只挑主线上的：别的汇合点的
+ * 入边照旧在上边排开，免得几条旁支挤在同一个点上。
+ */
+function trunkEntries(view: LineView): Set<string> {
+  const down = new Set<string>()
+  for (const e of view.edges) if (!e.back && e.src !== e.dst) down.add(e.dst)
+  return new Set(view.nodes.filter((n) => n.trunk && down.has(n.id)).map((n) => n.id))
+}
+
+/** 主线的连线尽量竖直（NETWORK_SIMPLEX 摆节点时优先拉直它们，见 containerOptions）；别的连线不给 */
+const straightness = (e: EdgeView): Record<string, string> | undefined =>
+  e.trunk ? { 'elk.layered.priority.straightness': '10' } : undefined
 
 /** 加宽重排最多几轮 */
 const WIDEN_ROUNDS = 2

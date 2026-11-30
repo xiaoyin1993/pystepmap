@@ -101,8 +101,14 @@ export interface Anchor {
   reveal: boolean
 }
 
-/** 画布要做的事：fit 适应屏幕；focus 对准一个元素；peek 元素不在屏幕上时平移过去（不改缩放，回放用） */
-export type CanvasCommand = { seq: number; type: 'fit' } | { seq: number; type: 'focus' | 'peek'; id: string }
+/**
+ * 画布要做的事：fit 适应屏幕；focus 对准一个元素（lead：定位到的是卡片，上面留出它前面的节点，见 viewport.ts 的
+ * focusTop）；peek 元素不在屏幕上时平移过去（不改缩放，回放用）
+ */
+export type CanvasCommand =
+  | { seq: number; type: 'fit' }
+  | { seq: number; type: 'focus'; id: string; lead?: boolean }
+  | { seq: number; type: 'peek'; id: string }
 
 /** 平台后端：connecting 第一次连接中；down 连不上；error 连上了但列项目出错 */
 export type BackendStatus = 'connecting' | 'ok' | 'down' | 'error'
@@ -1090,7 +1096,8 @@ export async function gotoStop(index: number) {
 
 /**
  * 在当前功能线上露出一个节点或卡片（stop 说它在哪个任务卡片里、经哪些步骤钻入，见 diffview 的 revealStop）：需要时
- * 展开卡片、分支、钻入，排好后移到画布中间；selectIt 时同时选中它（详情栏显示）。差异栏和运行路径页签共用。
+ * 展开卡片、分支、钻入，排好后移到画布中间；selectIt 时同时选中它（详情栏显示），是卡片时（钻入着的步骤、整个函数）
+ * 再闪一下、上面留出它前面的节点——卡片很大，光选中看不出要看的是哪里。差异栏和运行路径页签共用。
  */
 export async function revealElement(stop: ChangeStop, selectIt = false): Promise<void> {
   const src = canvasSource()
@@ -1103,8 +1110,10 @@ export async function revealElement(stop: ChangeStop, selectIt = false): Promise
     await relayout('state')
     if (lineKey() !== key || canvasSource()?.graph !== src.graph) return
   }
+  const card = selectIt && r.kind === 'card'
   if (selectIt) select(r.kind, r.target)
-  focusElement(r.target)
+  if (card) flashCard(r.target)
+  focusElement(r.target, card)
 }
 
 /** "上一处"（-1）/"下一处"（1）；还没定位过时下一处是第一处、上一处是最后一处 */
@@ -1666,16 +1675,29 @@ export function resetDefault() {
 }
 
 let flashTimer: ReturnType<typeof setTimeout> | undefined
-export function gotoCard(target: string) {
-  select('card', target)
-  canvasCommand.value = { seq: ++commandSeq, type: 'focus', id: target }
-  flash.value = target
+/** 让一张卡片闪一下（展开着的只闪标题栏），看得出跳到的是哪张 */
+function flashCard(id: string) {
   clearTimeout(flashTimer)
+  if (flash.value === id) {
+    // 接连跳到同一张（第 1 处是钻入着的步骤、第 2 处是它调用的函数，都是这张卡片）：class 不变动画不会重播，
+    // 先摘掉，隔两帧再挂上
+    flash.value = null
+    flashTimer = setTimeout(() => flashCard(id), 40)
+    return
+  }
+  flash.value = id
   flashTimer = setTimeout(() => (flash.value = null), 2000)
 }
 
-export function focusElement(id: string) {
-  canvasCommand.value = { seq: ++commandSeq, type: 'focus', id }
+export function gotoCard(target: string) {
+  select('card', target)
+  canvasCommand.value = { seq: ++commandSeq, type: 'focus', id: target }
+  flashCard(target)
+}
+
+/** 对准一个元素；lead：它是定位到的卡片，上面留出它前面的节点 */
+export function focusElement(id: string, lead = false) {
+  canvasCommand.value = { seq: ++commandSeq, type: 'focus', id, lead }
 }
 
 /** 元素不在屏幕上时把画布平移过去（不改缩放）；已经看得见时不动 */

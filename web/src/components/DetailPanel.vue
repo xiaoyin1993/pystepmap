@@ -5,7 +5,7 @@
 // 还写上所在功能线的标题（手工改过的用改过的）。
 // 和对比基准比：改动的节点多一段"原来是：<旧的标题 / 条件原文>（原第 N 行）"，新增的标"对比基准之后新增"，节点后面
 // 删掉了东西时列出来；判断节点等调用的函数（判断函数）变了时列出那个函数里变了什么；卡片、折叠写里面有几处变化
-// （diffview.ts）。
+// （diffview.ts）；钻入卡片的"原来的步骤"写那个步骤自己新增 / 改动过（步骤钻入后画布上没有它的节点）。
 // 运行路径页签里（embedded）：右侧栏是运行面板，节点详情嵌在面板上方的一块里（RunPanel.vue），不画图例，不写流程差异
 // 的东西，另加一行"这个测试里：走过 3 次，共 12 ms，占 40%"（runstate.ts 的 testRunMarks，回放时也是整个测试的）；测试命令还在跑、画布是运行中
 // 的样子时写"运行中：已跑完的测试走到过这里"（只知道执行过哪些行，没有次数、耗时）。
@@ -97,6 +97,16 @@ const removedAfter = computed(() => {
   if (!design.value) return []
   const n = node.value
   return n && nodeFn.value ? (diffView.value.removed.get(nodeFn.value) ?? []).filter((r) => r.after === n.key) : []
+})
+/** 钻入卡片代替的那个步骤自己和对比基准比（卡片自己的标记说的是被调函数） */
+const anchor = computed(() => (card.value?.kind === 'drill' ? card.value.anchor : null))
+const anchorMark = computed(() => (anchor.value ? (marks.value.nodes.get(anchor.value.id) ?? null) : null))
+const anchorByCallee = computed(() => !!anchor.value && marks.value.callee.has(anchor.value.id))
+const anchorWas = computed(() => {
+  const a = anchor.value
+  const fnKey = a && design.value ? cardById.value.get(a.card)?.fn : null
+  const from = a && fnKey ? diffView.value.changedFrom.get(fnKey)?.get(a.key) : undefined
+  return a && from ? changedNote(from, a) : null
 })
 const cardStatus = computed(() => (card.value ? (marks.value.cards.get(card.value.id) ?? null) : null))
 /** 这条线有几处变化在这张卡片里（差异栏的处数按卡片分） */
@@ -428,7 +438,16 @@ const chainOthers = (c: CardView): boolean => !!c.anchor?.drills.some((d) => d.o
           </section>
           <section v-if="card.kind === 'drill' && card.anchor" class="d-sec">
             <h3>原来的步骤</h3>
+            <div v-if="anchorMark" class="d-tags">
+              <span v-if="anchorMark === 'added'" class="d-flag d-added">对比基准之后新增</span>
+              <span v-else-if="anchorByCallee" class="d-flag d-changed">调用的函数变了</span>
+              <span v-else class="d-flag d-changed">和对比基准比改动过</span>
+            </div>
             <p class="d-hint">{{ card.anchor.titleFull }}<br /><code>{{ card.anchor.subtitleFull }}</code></p>
+            <div v-if="anchorWas" class="d-was">
+              <span>{{ anchorWas.text }}</span>
+              <code v-if="anchorWas.code" class="d-code">{{ anchorWas.code }}</code>
+            </div>
             <template v-if="card.anchor.drills.length > 1">
               <p class="d-hint">
                 这一步调用了 {{ card.anchor.drills.length }} 个能钻入的函数，展开着的排成一串、代替这一步：{{ CHAIN_NOTE }}。

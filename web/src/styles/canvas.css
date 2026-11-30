@@ -180,14 +180,16 @@
   font-family: var(--sans);
   color: var(--text);
 }
+/* 选中（也是"定位到"落下的框）：纯白粗框，画在流程变化 / 运行的外圈（box-shadow，占到 --ring × 2）外面再空一道，
+   不和绿色 / 琥珀色 / 蓝色的外圈贴在一起糊成一圈；粗细跟着 --ring，地图模式里随缩放加粗 */
 .fm-leaf.selected,
 .fm-card.is-closed.selected {
-  outline: 2px solid #eef1ff;
-  outline-offset: 3px;
+  outline: calc(var(--ring) * 1.5) solid #fff;
+  outline-offset: calc(var(--ring) * 2 + 3px);
 }
 /* 展开的卡片很大，选中时只亮标题栏 */
 .fm-card.is-open.selected > .card-head {
-  box-shadow: inset 0 0 0 2px rgba(238, 241, 255, 0.85);
+  box-shadow: inset 0 0 0 3px #fff;
 }
 .fm-leaf.fold-hover {
   outline: 1.5px dashed var(--task-soft);
@@ -628,10 +630,30 @@
     box-shadow: 0 0 0 5px rgba(232, 161, 58, 0);
   }
 }
+/* 展开的卡片很大（外圈多半在屏幕外），同选中一样只亮标题栏 */
+.fm-card.is-open.flash {
+  animation: none;
+}
+.fm-card.is-open.flash > .card-head {
+  animation: fm-flash-head 1.9s ease-out;
+}
+@keyframes fm-flash-head {
+  0%,
+  65% {
+    box-shadow: inset 0 0 0 3px var(--decision);
+  }
+  100% {
+    box-shadow: inset 0 0 0 3px rgba(232, 161, 58, 0);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .fm-card.flash {
+  .fm-card.is-closed.flash {
     animation: none;
     box-shadow: 0 0 0 5px var(--decision);
+  }
+  .fm-card.is-open.flash > .card-head {
+    animation: none;
+    box-shadow: inset 0 0 0 3px var(--decision);
   }
 }
 
@@ -933,6 +955,11 @@
 /* 卡片：右上角是数字，"新增"往左让一让 */
 .fm-card > .fm-mark {
   right: 22px;
+}
+/* 钻入卡片代替的那个步骤自己的标记：放左上角，挨着标题（右上角说的是被调函数） */
+.fm-card > .fm-mark.at-left {
+  left: 14px;
+  right: auto;
 }
 /* 折叠占位自己 overflow: hidden，角标放在外面一层；点角标和点占位一样是展开 */
 .fm-fold-box {
