@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from .stages import is_stage_comment
+
 
 def comment_above(lines: list[str], lineno: int) -> str:
     """语句（从 1 起的行号 lineno）正上方连续注释块的第一行，去掉 # 和首尾空白；没有则 ""。
 
-    注释块与语句之间隔了空行或代码就不算；块里只有 # 的空注释行跳过。
+    注释块与语句之间隔了空行或代码就不算；块里只有 # 的空注释行跳过，阶段注释（# pystepmap: 阶段 ……）也跳过。
     """
     block: list[str] = []
     i = lineno - 2
@@ -14,7 +16,8 @@ def comment_above(lines: list[str], lineno: int) -> str:
         text = lines[i].strip()
         if not text.startswith("#"):
             break
-        block.append(text.lstrip("#").strip())
+        if not is_stage_comment(text):  # 切阶段用的，不是哪条语句的标题
+            block.append(text.lstrip("#").strip())
         i -= 1
     for text in reversed(block):  # 从上往下第一条非空注释
         if text:

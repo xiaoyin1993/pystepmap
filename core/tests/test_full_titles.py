@@ -18,8 +18,9 @@ def cut(s: str, limit: int) -> str:
 
 
 def strip_full(data: dict) -> dict:
-    """去掉图 JSON（已解析）里所有的 *_full 字段。"""
+    """去掉图 JSON（已解析）里所有的 *_full 字段，和同样是后来才加的 stages（阶段）。"""
     for fn in data["functions"].values():
+        fn.pop("stages", None)
         for d in (fn, *fn["nodes"], *fn["edges"]):
             for k in FULL_KEYS:
                 d.pop(k, None)
@@ -222,6 +223,7 @@ def test_old_graph_without_full_forms_is_readable():
     old = from_json(json.dumps(strip_full(json.loads(to_json(g)))))
     for fg in g.functions.values():
         fg.title_full = ""
+        fg.stages = []  # strip_full 把后来才加的 stages 也去掉了
         for n in fg.nodes:
             n.title_full = n.subtitle_full = ""
         for e in fg.edges:

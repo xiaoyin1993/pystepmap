@@ -117,6 +117,15 @@ class UnresolvedCall:
 
 
 @dataclass
+class Stage:
+    """函数流程的一个阶段（图上一栏），见 stages.py。"""
+    title: str
+    line: int  # 这一段的第一行（按注释切时是注释那一行）
+    end_line: int  # 这一段的最后一行；相邻两段首尾相接
+    source: str  # "auto"（按空行切的）| "comment"（按阶段注释切的）
+
+
+@dataclass
 class FunctionGraph:
     key: str
     file: str
@@ -143,6 +152,8 @@ class FunctionGraph:
     name: str | None = None  # pystepkit workflow 的 name=
     version: str | None = None  # pystepkit workflow 的 version=
     title_full: str = ""  # title 被截断了（超过 60 字）时的完整标题，最长 2000 字；否则为空串，只在有值时写进 JSON
+    # 阶段，按源码先后；不到两个时为空，只在非空时写进 JSON。阶段的变化不算流程变化
+    stages: list[Stage] = field(default_factory=list)
 
 
 @dataclass
@@ -199,7 +210,7 @@ def to_json(graph: ProjectGraph) -> str:
         for name in _OPTIONAL_FUNCTION_FIELDS:
             if fn[name] is None:
                 del fn[name]
-        _drop_empty(fn, "title_full")
+        _drop_empty(fn, "title_full", "stages")
         for node in fn["nodes"]:
             _drop_empty(node, "title_full", "subtitle_full", "quiet")
         for edge in fn["edges"]:
@@ -230,6 +241,7 @@ def _function(d: dict) -> FunctionGraph:
     ]
     d["edges"] = [Edge(**_known(Edge, e)) for e in d["edges"]]
     d["unresolved"] = [UnresolvedCall(**_known(UnresolvedCall, u)) for u in d.get("unresolved", [])]
+    d["stages"] = [Stage(**_known(Stage, s)) for s in d.get("stages", [])]
     return FunctionGraph(**d)
 
 

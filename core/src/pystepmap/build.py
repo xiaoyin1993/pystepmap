@@ -34,6 +34,7 @@ from .model import (
 )
 from .resolve import Resolver, dotted_name_of, unwrap_thread_call
 from .rules import ActiveRules, pystepkit_name
+from .stages import name_stages, split_stages
 from .titles import FULL_LIMIT, clean, clean_full, comment_above, cut, first_sentence
 
 TITLE_LIMIT = 60  # 标题、步骤副标题的最大长度（被截断时完整的另记，见 Node.title_full）
@@ -480,7 +481,8 @@ class _Builder:
             kind=entry.kind, title=title, is_async=fn.is_async, marked=entry.marked, group=entry.group,
             route=entry.route, retries=entry.retries, parent=fn.parent, nodes=self.nodes, edges=self.edges,
             call_targets=self._call_targets(), unresolved=self._unresolved(), rule=entry.rule, name=entry.name,
-            version=entry.version, title_full=title_full)
+            version=entry.version, title_full=title_full,
+            stages=name_stages(split_stages(fn.node, self.lines, self.nodes), self.nodes))
 
     # ---------- 调用 ----------
 

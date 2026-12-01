@@ -39,6 +39,12 @@ uv run pystepmap analyze /path/to/project --config pystepmap.json -o graph.json
 和 `raise HTTPException(...)` 一样。分析结果里另有一行"不在任何功能线上、项目里也没有别处用到的函数"（最多列 8 个；当依赖、回调、注册表的值交出去的，当装饰器用的，模块顶层调用的不算）：其中是入口的，
 加上面那行注释。
 
+**阶段**：函数体最外层的语句按空行分成几段（没有空行时按结构分：一个步骤连同它后面紧跟的判断、循环是一段；包在
+`try` 里的流程按 `try` 里面的语句分，`except` 另成一段"异常处理"），一段是一个阶段，平台的画布上一个阶段画成一栏，
+栏名是这一段第一个节点的标题。想自己定，在函数体最外层写注释 `# pystepmap: 阶段 参数校验`（"阶段"也可以写 `stage`）：写了的函数只在
+注释处分。不影响节点、连线和功能线，也不算流程变化（[图里怎么存](graph-schema.md#阶段)、
+[画布上怎么用](platform.md#分栏一栏一个大步骤)）。
+
 **哪些调用是步骤**：解析到项目内函数的调用、派发、被 `await` 的调用；另外，没有 `await` 的调用落在项目外对象上时也是
 （`core/src/pystepmap/external.py`）——从项目外、又不是纯计算的库导入的名字（`requests.post`、`subprocess.run`），用这类库
 建出来的模块级对象（`db = sqlite3.connect(...)` 之后的 `db.execute`），注解是这类库里的类的参数（`db: Session` 的

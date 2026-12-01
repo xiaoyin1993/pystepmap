@@ -1015,3 +1015,28 @@ def test_brief_text_folds_new_functions_and_keeps_changed_ones_spelled_out():
     assert "### 函数 [改动] 退款  a.py::refund  a.py:20  ——节点删除 1、连线变化 1" in every
     assert "查单" not in every and "行号" not in every and "行号" in added
     assert len(every) < len(added) < len(full)
+
+
+def test_stage_changes_are_not_flow_changes(tmp_path):
+    """多切一段（多一个空行）、加一行阶段注释：阶段变了，流程没变，节点的 sid 也不变。"""
+    old = '''
+def check(order):
+    """校验订单"""
+def charge(order):
+    """扣款"""
+def notify(order):
+    """通知用户"""
+def handle(order):
+    check(order)
+    charge(order)
+
+    notify(order)
+'''
+    new = old.replace("    check(order)\n", "    check(order)\n\n    # pystepmap: 阶段 扣款\n")
+    a, b = graphs(tmp_path, old, new)
+    fa, fb = find_fn(a, "handle"), find_fn(b, "handle")
+    assert [s.title for s in fa.stages] != [s.title for s in fb.stages]
+    assert [n.sid for n in fa.nodes] == [n.sid for n in fb.nodes]
+    assert [n.title for n in fa.nodes] == [n.title for n in fb.nodes]
+    d = diff_graphs(a, b)
+    assert not d.functions and not d.lines
