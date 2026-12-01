@@ -30,6 +30,11 @@ export interface CollapseOptions {
    * Infinity = 只按简报的规则 2、3 决定默认状态。
    */
   longTrunk: number
+  /**
+   * 分栏：有阶段的任务卡片按阶段分成几栏（见 lanes.ts）。分栏的卡片里折叠默认都展开、折叠区域不跨栏。默认 false
+   * （界面上默认开着，见 laneMode.ts）。
+   */
+  lanes: boolean
 }
 
 export const DEFAULT_COLLAPSE: CollapseOptions = {
@@ -38,6 +43,7 @@ export const DEFAULT_COLLAPSE: CollapseOptions = {
   foldCatches: true,
   sideBranchMin: 3,
   longTrunk: 30,
+  lanes: false,
 }
 
 /** 规则 1：功能线的根任务默认展开，其余任务卡片默认折叠；goto 卡片没有内容，总是折叠。 */

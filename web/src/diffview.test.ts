@@ -932,3 +932,51 @@ describe('钻入链：变化落在链上对的那张卡片（或者没展开的�
     expect(revealStop(chainProject, CL, r.state, stops[1])!.state).toBe(r.state)
   })
 })
+
+// ---------------------------------------------------------------------------------------------------------------
+// 分栏：收起的栏里的变化记在栏上；定位到收起的栏里的节点先展开那一栏
+
+import { LK, ifelseCase } from './graph/fixtures/lanes'
+
+describe('分栏：收起的栏', () => {
+  const { project: g, sid } = ifelseCase
+  const F = 'l.py::ifelse'
+  const d: GraphDiffJson = {
+    version: 1,
+    functions: {
+      [F]: fnChange('changed', F, '分两路', LK.ifelse, [
+        node('changed', 'step', ['n8', 'step:n8', '发通知', '', 8], ['step:n8', '发消息', '', 8]),
+        node('added', 'step', ['n11', 'step:n11', '清理', '', 11], null),
+      ]),
+    },
+    lines: [lineChange('changed', sid, '分两路', { new_id: LK.ifelse, functions: [F], root: F })],
+  }
+  const dvl = buildDiffView(g, d)
+  const stops = lineChangeList(dvl, g, sid)
+  const ON = { lanes: true }
+
+  it('变化数和外圈记在栏上：改动的琥珀、全是新增的绿；没有变化的栏不标；展开后回到节点自己身上', () => {
+    const v = buildLineView(g, sid, emptyState(), ON)
+    const m = viewMarks(v, dvl, g, stops)
+    const [a, b, c] = v.lanes.map((l) => l.id)
+    expect([m.counts.get(a), m.counts.get(b), m.counts.get(c)]).toEqual([undefined, 1, 1])
+    expect([m.nodes.get(a), m.nodes.get(b), m.nodes.get(c)]).toEqual([undefined, 'changed', 'added'])
+    const open = buildLineView(g, sid, setOpen(emptyState(), 'stages', b, true), ON)
+    const m2 = viewMarks(open, dvl, g, stops)
+    expect(m2.counts.has(b)).toBe(false)
+    expect(m2.nodes.has(b)).toBe(false)
+    expect(m2.nodes.get(open.nodes.find((n) => n.key === 'n8')!.id)).toBe('changed')
+    expect(m2.counts.get(c)).toBe(1)
+  })
+
+  it('定位到收起的栏里的节点：只展开它所在的那一栏', () => {
+    const stop = stops.find((s) => s.nodeId === 'n8')!
+    const r = revealStop(g, sid, emptyState(), stop, ON)!
+    const v = buildLineView(g, sid, r.state, ON)
+    expect(v.lanes.map((l) => l.expanded)).toEqual([false, true, false])
+    expect(r.kind).toBe('node')
+    expect(v.nodes.find((n) => n.id === r.target)!.key).toBe('n8')
+    // 不开分栏时照旧：不动栏
+    expect(revealStop(g, sid, emptyState(), stop)!.state.stages).toEqual({})
+  })
+})

@@ -662,6 +662,7 @@ describe('钻入链：一个步骤同时钻入它调用的几个函数', () => {
         trunk: false,
         keys: [],
         chain: true,
+        cross: false,
       },
     ])
     // 图里的连线都不是钻入链的连接线

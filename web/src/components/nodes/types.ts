@@ -1,5 +1,5 @@
 // Vue Flow 节点 / 连线的 data：画布（FlowCanvas）从视图和排版结果拼出来，节点组件只负责画。
-import type { CardView, EdgeView, FoldView, LinkView, NodeView, PositionedEdge, Resolution } from '../../graph'
+import type { CardView, EdgeView, FoldView, LaneView, LinkView, NodeView, PositionedEdge, Resolution } from '../../graph'
 
 /** 开始、步骤、判断、循环、捕获、结局 */
 export interface LeafData {
@@ -14,6 +14,13 @@ export interface LeafData {
 
 export interface FoldData {
   fold: FoldView
+  width: number
+  height: number
+}
+
+/** 栏的色带和栏头；收起的栏的摘要卡片 */
+export interface LaneData {
+  lane: LaneView
   width: number
   height: number
 }

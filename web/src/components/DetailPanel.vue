@@ -468,13 +468,13 @@ const chainOthers = (c: CardView): boolean => !!c.anchor?.drills.some((d) => d.o
         <template v-else-if="!embedded">
           <h2 class="d-title quiet">点画布上的节点看详情</h2>
           <p class="d-hint">
-            点任务卡片的标题栏展开或收起；点虚线框展开折叠起来的分支；点步骤左边的方框图标钻入被调用的函数。
+            点任务卡片的标题栏展开或收起；点虚线框展开折叠起来的分支；点步骤右下角的方框图标钻入被调用的函数；分栏时点栏头或摘要卡片展开、收起一栏。
             触控板双指拖动画布，捏合缩放。
           </p>
           <section class="d-sec legend">
             <h3>节点</h3>
             <ul>
-              <li><span class="lg-node" /><span>步骤：中文标题，下面是调用的函数</span></li>
+              <li><span class="lg-node" /><span>步骤：中文标题，下面是调用的函数；类型看右上角的圆点和下面的胶囊</span></li>
               <li><span class="lg-node cond" /><span>判断：分支标签贴在各自的出边上</span></li>
               <li><span class="lg-node loop" /><span>循环</span></li>
               <li><span class="lg-node catch" /><span>捕获异常</span></li>
@@ -488,7 +488,7 @@ const chainOthers = (c: CardView): boolean => !!c.anchor?.drills.some((d) => d.o
             </ul>
             <h3>连线</h3>
             <ul>
-              <li><svg class="lg-line" viewBox="0 0 40 8"><path d="M2 4h36" :stroke="C.trunk" stroke-width="2.4" /></svg><span>主线：函数从开始到正常结束最长的那条路</span></li>
+              <li><svg class="lg-line" viewBox="0 0 40 8"><path d="M2 4h36" :stroke="C.trunk" stroke-width="2" /></svg><span>主线：函数从开始到正常结束最长的那条路</span></li>
               <li><svg class="lg-line" viewBox="0 0 40 8"><path d="M2 4h36" :stroke="C.edge" stroke-width="1.4" /></svg><span>其他走向</span></li>
               <li><svg class="lg-line" viewBox="0 0 40 8"><path d="M2 4h36" :stroke="C.loop" stroke-width="1.6" /></svg><span>回到循环开头</span></li>
               <li><svg class="lg-line" viewBox="0 0 40 8"><path d="M2 4h36" :stroke="C.catch" stroke-width="1.6" stroke-dasharray="5 4" /></svg><span>抛出异常后落到哪里</span></li>

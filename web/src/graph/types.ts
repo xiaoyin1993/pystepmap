@@ -71,6 +71,16 @@ export interface UnresolvedCall {
   name: string
 }
 
+/** 函数流程的一个阶段（画布上一栏）：函数体最外层的语句按空行或阶段注释切出来的一段，见 docs/graph-schema.md"阶段" */
+export interface Stage {
+  title: string
+  /** 这一段占的行：相邻两段首尾相接，最后一段到函数末尾 */
+  line: number
+  end_line: number
+  /** auto：按空行切的；comment：按 `# pystepmap: 阶段` 注释切的 */
+  source: 'auto' | 'comment'
+}
+
 export interface FunctionGraph {
   key: string
   file: string
@@ -95,6 +105,8 @@ export interface FunctionGraph {
   version?: string
   /** title 被引擎截断时的完整标题；只在被截断时有 */
   title_full?: string
+  /** 阶段，按源码先后；只在有两个以上时有（旧图没有） */
+  stages?: Stage[]
 }
 
 export interface LineTask {
@@ -218,6 +230,11 @@ function parseFunction(v: unknown): FunctionGraph {
   for (const name of ['rule', 'name', 'version'] as const) {
     if (typeof f[name] === 'string') fn[name] = f[name] as string
   }
+  const stages = arr(f.stages).map((v): Stage => {
+    const s = obj(v)
+    return { title: str(s.title), line: num(s.line), end_line: num(s.end_line), source: s.source === 'comment' ? 'comment' : 'auto' }
+  })
+  if (stages.length >= 2) fn.stages = stages
   return setOptional(fn, 'title_full', f.title_full)
 }
 

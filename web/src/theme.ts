@@ -15,9 +15,15 @@ export const C = {
   /** 左右栏 */
   panel: '#15161a',
   panelLine: '#25272d',
-  /** 画布 */
+  /** 页面底色、点阵（顶栏、左右栏那一套石墨灰） */
   canvas: '#1a1b1f',
   dot: '#2c2e35',
+  /** 画布：蓝灰色系（只有画布和画布上的东西用），底色、点阵、节点卡片的底和描边、选中的青色 */
+  cv: '#171b25',
+  cvDot: '#262c3a',
+  node: '#222838',
+  nodeLine: '#353d52',
+  focus: '#22b8d6',
   /** 节点底色、边框 */
   surface: '#25262c',
   surfaceLine: '#3a3c45',
@@ -38,8 +44,8 @@ export const C = {
   failed: '#ff6161',
   exception: '#cf7dff',
 
-  trunk: '#d5d8e0',
-  edge: '#646775',
+  trunk: '#9aa5c0',
+  edge: '#56617d',
 }
 
 export const END_COLOR: Record<EndKind, string> = {

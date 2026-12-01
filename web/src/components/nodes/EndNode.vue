@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// 结局：一行的胶囊，按 ok / skipped / failed / exception 四种颜色。隐含的"执行到函数末尾""未捕获异常退出"用虚线边框。
+// 结局：按 ok / skipped / failed / exception 四种颜色。代码里写出来的结局是卡片（右上角圆点、标题、下面一行写结局的
+// 种类）；隐含的"执行到函数末尾""未捕获异常退出"是一行的胶囊、虚线边框。
 // 和对比基准比新增 / 改动的结局：描边加"新增""改动"角标（同 BlockNode）。运行路径的标注、需求设计图上的标记同 BlockNode。
 import { computed } from 'vue'
-import { pillText } from '../../graph'
+import { nodeKindText, pillText } from '../../graph'
 import { foldById, hoverFold, marks, reqMarks, select, selection } from '../../state'
 import { canvasRunMarks } from '../../runstate'
 import { runNodeClasses, uncoveredCountText } from '../../runview'
@@ -43,7 +44,7 @@ const inHoverFold = computed(
       mark ? `mark-${mark}` : '',
       req ? `req-${req.kinds[0]}` : '',
       runCls,
-      { implicit: n.implicit !== null, selected: selection?.id === n.id, trunk: n.trunk, 'fold-hover': inHoverFold },
+      { implicit: n.implicit !== null, 'is-card': n.implicit === null, selected: selection?.id === n.id, trunk: n.trunk, 'fold-hover': inHoverFold },
     ]"
     :style="{ width: `${data.width}px`, height: `${data.height}px` }"
     :data-req-label="req?.label"
@@ -52,8 +53,15 @@ const inHoverFold = computed(
     @click="select('node', n.id)"
     @keydown.enter.self="select('node', n.id)"
   >
-    <span class="pill-ico"><Icon :name="ICON[kind]" :size="13" :stroke="2.4" /></span>
-    <span class="pill-text" data-clip="title">{{ pillText(n) }}</span>
+    <template v-if="n.implicit !== null">
+      <span class="pill-ico"><Icon :name="ICON[kind]" :size="13" :stroke="2.4" /></span>
+      <span class="pill-text" data-clip="title">{{ pillText(n) }}</span>
+    </template>
+    <template v-else>
+      <span class="dot" />
+      <div class="title" data-clip="title" :style="{ WebkitLineClamp: data.titleLines }">{{ n.title }}</div>
+      <div class="row"><span class="pill">{{ nodeKindText(n) }}</span></div>
+    </template>
     <span
       v-if="mark"
       class="fm-mark"

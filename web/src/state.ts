@@ -56,6 +56,7 @@ import {
   type CardView,
   type DrillOption,
   type FoldView,
+  type LaneView,
   type LineTask,
   type LineView,
   type NodeView,
@@ -63,6 +64,7 @@ import {
   type ProjectGraph,
   type ViewState,
 } from './graph'
+import { loadLaneMode, saveLaneMode } from './laneMode'
 import { MAX_AUTO_DRILLS, revealWalkedState, type RunOverlay } from './runview'
 import { createLatestLoader, createLayoutRunner, createSequencer } from './latest'
 import { applyOverrides, firstLine, patchOverride, type DisplayLine } from './overrides'
@@ -472,7 +474,7 @@ const layoutRunner = createLayoutRunner<{ view: LineView; layout: Positioned } |
   async () => {
     const src = canvasSource()
     if (!src) return null
-    const v = buildLineView(src.graph, src.line, viewState.value)
+    const v = buildLineView(src.graph, src.line, viewState.value, viewOptions())
     return { view: v, layout: await layoutLineView(v) }
   },
   ({ result, reason, anchor }) => {
@@ -1103,7 +1105,7 @@ export async function revealElement(stop: ChangeStop, selectIt = false): Promise
   const src = canvasSource()
   if (!src) return
   const key = lineKey()
-  const r = revealStop(src.graph, src.line, viewState.value, stop)
+  const r = revealStop(src.graph, src.line, viewState.value, stop, viewOptions())
   if (!r) return
   if (r.state !== viewState.value) {
     viewState.value = r.state
@@ -1585,6 +1587,38 @@ export function clearSelection() {
   selection.value = null
 }
 
+/** 画布的排法：分栏（默认）还是纵向，见 laneMode.ts */
+export const laneMode = ref(loadLaneMode())
+
+/** 建视图用的选项：需求的设计图没有阶段，一律纵向 */
+export function viewOptions(): { lanes: boolean } {
+  return { lanes: laneMode.value && !reqMode.value }
+}
+
+export function setLaneMode(on: boolean) {
+  if (laneMode.value === on) return
+  laneMode.value = on
+  saveLaneMode(on)
+  // 换了排法，原来选中的节点可能在收起的栏里：不留着一个画布上没有的选择
+  if (on) selection.value = null
+  void relayout('line')
+}
+
+/** 展开 / 收起一栏。收起时选中的东西在这一栏里就不再选中（画布上没有它了）。 */
+export function toggleLane(lane: LaneView) {
+  hoverFold.value = null
+  const sel = selection.value?.id
+  if (lane.expanded && sel && view.value) {
+    const v = view.value
+    const inLane =
+      v.nodes.some((n) => n.id === sel && n.lane === lane.id) ||
+      v.folds.some((f) => f.id === sel && f.lane === lane.id) ||
+      v.cards.some((c) => c.id === sel && c.lane === lane.id)
+    if (inLane) selection.value = null
+  }
+  change(setOpen(viewState.value, 'stages', lane.id, !lane.expanded), lane.id, [lane.id], true)
+}
+
 export function toggleCard(card: CardView) {
   if (card.kind === 'drill') return undrill(card)
   if (!card.expandable) return
@@ -1651,11 +1685,11 @@ function rootCardId(): string | null {
 export async function revealWalked(overlay: RunOverlay): Promise<void> {
   const src = canvasSource()
   if (!src || reqMode.value) return
-  const r = revealWalkedState(src.graph, src.line, overlay, viewState.value)
+  const r = revealWalkedState(src.graph, src.line, overlay, viewState.value, viewOptions())
   if (!r.opened) return
   viewState.value = r.state
   await relayout('state') // 等排好：紧接着的定位（失败的停点）要按展开之后的图来
-  if (r.more) notify('info', `这个测试走过的函数很多，自动钻入了前 ${MAX_AUTO_DRILLS} 个；其余的点步骤左边的图标、钻入卡片上的"再展开"钻入`)
+  if (r.more) notify('info', `这个测试走过的函数很多，自动钻入了前 ${MAX_AUTO_DRILLS} 个；其余的点步骤右下角的图标、钻入卡片上的"再展开"钻入`)
 }
 
 export function expandAll() {
@@ -1663,9 +1697,9 @@ export function expandAll() {
   if (!src) return
   const root = rootCardId()
   // 卡片、折叠的分支都展开，能钻入的步骤也都钻进去（一个步骤调用了几个函数时都钻，排成钻入链）
-  const r = expandEverythingState(src.graph, src.line, viewState.value)
+  const r = expandEverythingState(src.graph, src.line, viewState.value, MAX_EXPAND_DRILLS, viewOptions())
   change(r.state, root, root ? [root] : [])
-  if (r.more) notify('info', `能钻入的函数很多，这次钻入了前 ${MAX_EXPAND_DRILLS} 个；其余的点步骤左边的图标、钻入卡片上的"再展开"钻入`)
+  if (r.more) notify('info', `能钻入的函数很多，这次钻入了前 ${MAX_EXPAND_DRILLS} 个；其余的点步骤右下角的图标、钻入卡片上的"再展开"钻入`)
 }
 
 /** 恢复默认：功能线按折叠规则；需求的设计图默认全部展开（设计的每条路、每个结局都要看得见） */
@@ -1707,4 +1741,23 @@ export function peekElement(id: string) {
 
 export function fitCanvas() {
   canvasCommand.value = { seq: ++commandSeq, type: 'fit' }
+}
+
+/**
+ * 最大化画布：顶栏、左边的列表、右边的详情栏都收起来，整个窗口只留画布（和它上面的标题区、工具栏），看复杂流程的
+ * 全貌。换好布局之后适应一次屏幕（等画布量到新的大小）。再点一次或按 Esc 还原。
+ */
+export const maximized = ref(false)
+const FIT_AFTER_RESIZE = 80
+export function setMaximized(on: boolean) {
+  if (maximized.value === on) return
+  maximized.value = on
+  setTimeout(fitCanvas, FIT_AFTER_RESIZE)
+}
+export const toggleMaximized = () => setMaximized(!maximized.value)
+
+/** 两边的栏各自可以收起来（左边的列表、右边的详情栏），把地方让给画布；画布的视口不动。只记在这次打开的页面里 */
+export const sideCollapsed = ref<{ list: boolean; detail: boolean }>({ list: false, detail: false })
+export function toggleSide(name: 'list' | 'detail') {
+  sideCollapsed.value = { ...sideCollapsed.value, [name]: !sideCollapsed.value[name] }
 }

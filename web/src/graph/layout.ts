@@ -10,7 +10,8 @@
 import ELK from 'elkjs/lib/elk.bundled.js'
 import type { ElkExtendedEdge, ElkNode, ElkLabel } from 'elkjs/lib/elk-api'
 import type { EndKind } from './types'
-import type { CardView, EdgeView, FoldView, LineView, NodeView } from './viewmodel'
+import { layoutLanes } from './lanelayout'
+import type { CardView, EdgeView, FoldView, LaneView, LineView, NodeView } from './viewmodel'
 
 // ---------------------------------------------------------------------------------------------------------------
 // 尺寸
@@ -18,20 +19,26 @@ import type { CardView, EdgeView, FoldView, LineView, NodeView } from './viewmod
 export const METRICS = {
   node: {
     /** 标题字号 / 行高、最多几行 */
-    titleFont: 13,
-    titleLine: 18,
+    titleFont: 14.5,
+    titleLine: 20,
     titleLines: 2,
     /** 副标题（函数名、条件原文）：等宽字体 */
     subFont: 11,
     subLine: 15,
-    padX: 12,
-    padY: 8,
-    /** 左侧类型图标占的宽度（含间距） */
-    icon: 20,
-    minWidth: 150,
-    maxWidth: 260,
+    padX: 13,
+    padY: 11,
+    /** 右上角的类型圆点让出的宽度（标题那一行） */
+    dot: 22,
+    /** 最下面一行：类型胶囊（步骤、判断……；结局写结局的种类）、小标记、钻入按钮。高度含和上面一行的距离 */
+    pillRow: 26,
+    pillFont: 11.5,
+    pillPadX: 9,
+    /** 钻入按钮占的宽度（含和左边的距离） */
+    drill: 26,
+    minWidth: 190,
+    maxWidth: 280,
   },
-  /** 开始 / 结局：一行的胶囊 */
+  /** 开始：一行的胶囊（结局画成和步骤一样的卡片，见 nodeSize） */
   pill: { font: 13, height: 32, padX: 14, icon: 18, minWidth: 80, maxWidth: 260 },
   /** 节点上的小标记（派发、推测、目标不明），放在副标题那一行的右边 */
   chip: { font: 10, padX: 4, gap: 4 },
@@ -58,6 +65,14 @@ export const METRICS = {
   },
   /** 分支标签 */
   label: { font: 11, height: 16, padX: 4 },
+  /**
+   * 栏（分栏的卡片里一个阶段一栏，见 lanelayout.ts）：minWidth 收起的栏的宽度；pad 栏的内边距；head 栏头的高度；
+   * gap 栏之间走线的空隙；bodyTop 栏头到第一个方框的距离；channel 栏头下面给"跨过一栏的线"留的通道（有这种线时
+   * 才占，每条线一份）；slot 同一个空隙里几条线的竖直段之间的距离
+   */
+  lane: { minWidth: 248, pad: 10, head: 38, gap: 46, bodyTop: 28, channel: 14, slot: 8, headFont: 13 },
+  /** 收起的栏的摘要卡片：标题一行、副标题一行、一行胶囊，右下角"展开" */
+  stage: { titleFont: 14.5, titleLine: 20, subFont: 11, subLine: 18, pillRow: 26, padX: 13, padTop: 11, padBottom: 34 },
 }
 
 const WIDE_RANGES: [number, number][] = [
@@ -139,8 +154,17 @@ export function nodeChips(n: NodeView): string[] {
 const chipsWidth = (chips: string[]): number =>
   chips.reduce((w, c) => w + textWidth(c, METRICS.chip.font) + 2 * METRICS.chip.padX + METRICS.chip.gap, 0)
 
-/** 节点是不是画成一行的胶囊（开始、结局）。 */
-export const isPill = (n: NodeView): boolean => n.type === 'start' || n.type === 'end'
+/**
+ * 节点是不是画成一行的胶囊：开始，和隐含的结局（执行到函数末尾、未捕获异常退出——不是代码里写出来的出口，画得轻一些）。
+ * 代码里写出来的结局是卡片：标题、下面一行写结局的种类。
+ */
+export const isPill = (n: NodeView): boolean => n.type === 'start' || (n.type === 'end' && n.implicit !== null)
+
+/** 节点最下面一行的类型胶囊上写的字：步骤、判断、循环、捕获异常；结局写结局的种类（正常、跳过、失败、未捕获异常） */
+export function nodeKindText(n: NodeView): string {
+  if (n.type === 'end') return END_NAME[n.endKind ?? 'ok']
+  return n.type === 'cond' ? '判断' : n.type === 'loop' ? '循环' : n.type === 'catch' ? '捕获异常' : '步骤'
+}
 
 /** 胶囊上的字：开始节点写"开始"（它的标题就是函数标题，卡片标题栏已经有了），结局写标题。 */
 export const pillText = (n: NodeView): string => (n.type === 'start' ? '开始' : n.title)
@@ -154,12 +178,12 @@ export function nodeSize(n: NodeView): Size & { titleLines: number } {
   }
   const m = METRICS.node
   const chips = nodeChips(n)
-  const titleW = textWidth(n.title, m.titleFont)
-  const subW = (n.subtitle ? textWidth(n.subtitle, m.subFont, true) : 0) + chipsWidth(chips)
-  const width = clamp(Math.max(titleW, subW) + 2 * m.padX + m.icon, m.minWidth, m.maxWidth)
-  const titleLines = lineCount(n.title, m.titleFont, width - 2 * m.padX - m.icon, m.titleLines)
-  const hasSub = n.subtitle !== '' || chips.length > 0
-  const height = 2 * m.padY + titleLines * m.titleLine + (hasSub ? m.subLine + 2 : 0)
+  const titleW = textWidth(n.title, m.titleFont) + m.dot
+  const subW = n.subtitle ? textWidth(n.subtitle, m.subFont, true) : 0
+  const rowW = textWidth(nodeKindText(n), m.pillFont) + 2 * m.pillPadX + chipsWidth(chips) + (n.drills.length ? m.drill : 0)
+  const width = clamp(Math.max(titleW, subW, rowW) + 2 * m.padX, m.minWidth, m.maxWidth)
+  const titleLines = lineCount(n.title, m.titleFont, width - 2 * m.padX - m.dot, m.titleLines)
+  const height = 2 * m.padY + titleLines * m.titleLine + (n.subtitle !== '' ? m.subLine + 3 : 0) + m.pillRow
   return { width, height, titleLines }
 }
 
@@ -173,10 +197,10 @@ export function nodeClipped(n: NodeView, width: number): { title: boolean; sub: 
     return { title: textWidth(pillText(n), p.font) > width - 2 * p.padX - p.icon, sub: false }
   }
   const m = METRICS.node
-  const inner = width - 2 * m.padX - m.icon
+  const inner = width - 2 * m.padX
   return {
-    title: lineCount(n.title, m.titleFont, inner, Infinity) > m.titleLines,
-    sub: n.subtitle !== '' && textWidth(n.subtitle, m.subFont, true) + chipsWidth(nodeChips(n)) > inner,
+    title: lineCount(n.title, m.titleFont, inner - m.dot, Infinity) > m.titleLines,
+    sub: n.subtitle !== '' && textWidth(n.subtitle, m.subFont, true) > inner,
   }
 }
 
@@ -280,6 +304,18 @@ export function cardSize(c: CardView): Size {
   return { width: clamp(w, m.minWidth, m.maxWidth), height: cardHeaderHeight() + m.subLine }
 }
 
+/** 收起的栏的摘要卡片：宽度是栏的最小宽度去掉两边的内边距，高度固定（每一栏一样高，连起来是一条直线）。 */
+export function stageCardSize(_lane?: LaneView): Size {
+  const m = METRICS.stage
+  return { width: METRICS.lane.minWidth - 2 * METRICS.lane.pad, height: m.padTop + m.titleLine + m.subLine + m.pillRow + m.padBottom }
+}
+
+/** 栏头上写的：两位序号和阶段名，如 "02 参数校验" */
+export const laneHeaderText = (lane: LaneView): string => `${String(lane.index + 1).padStart(2, '0')} ${lane.title}`
+
+/** 收起的栏的摘要卡片的方框 id */
+export const stageCardId = (laneId: string): string => `${laneId}:card`
+
 export function labelSize(text: string): Size {
   const m = METRICS.label
   return { width: textWidth(text, m.font) + 2 * m.padX, height: m.height }
@@ -302,7 +338,11 @@ export interface Box {
 
 export interface PositionedBox extends Box {
   id: string
-  kind: 'card' | 'node' | 'fold'
+  /**
+   * lane：栏的色带（id 是 LaneView.id，parent 是它的卡片）；stage：收起的栏的摘要卡片（id 是 stageCardId，parent 是栏）。
+   * 栏里的节点、折叠占位、钻入卡片的 parent 仍然是它们的卡片
+   */
+  kind: 'card' | 'node' | 'fold' | 'lane' | 'stage'
   /** 所在的卡片；顶层的卡片为 null */
   parent: string | null
 }
@@ -404,7 +444,7 @@ interface Built {
  * 把视图变成 ELK 的图：任务卡片在顶层，节点、占位节点、钻入卡片在所在卡片里；连线放在两端共同的卡片里。
  * widen：要加宽的节点（节点 id → 最小宽度），见 layoutLineView。
  */
-function toElkGraph(view: LineView, widen: Map<string, number>, via: Set<string> = new Set()): Built {
+function toElkGraph(view: LineView, widen: Map<string, number>, via: Set<string> = new Set(), fixed: Map<string, Size> = new Map()): Built {
   const kinds = new Map<string, PositionedBox['kind']>()
   const parents = new Map<string, string | null>()
   const edgeKinds = new Map<string, PositionedEdge['kind']>()
@@ -426,7 +466,7 @@ function toElkGraph(view: LineView, widen: Map<string, number>, via: Set<string>
       n.layoutOptions['elk.nodeSize.constraints'] = 'MINIMUM_SIZE'
       n.layoutOptions['elk.nodeSize.minimum'] = `(${cardHeaderHeight() + 2 * METRICS.card.inner},${cardHeaderWidth(c)})`
     } else {
-      Object.assign(n, cardSize(c))
+      Object.assign(n, fixed.get(c.id) ?? cardSize(c))
     }
     elkNodes.set(c.id, n)
     kinds.set(c.id, 'card')
@@ -742,11 +782,19 @@ const WIDEN_ROUNDS = 2
  * 节点变宽，别的不动）。
  */
 export async function layoutLineView(view: LineView): Promise<Positioned> {
+  return view.lanes.length ? layoutLanes(view) : layoutPlain(view)
+}
+
+/**
+ * 不分栏的排法（整条线交给 ELK 一次排完）。fixed：尺寸已经定好的卡片（卡片 id → 尺寸；分栏的卡片里面另外排，在这里
+ * 只是一个盒子，视图里它是收起的）。
+ */
+export async function layoutPlain(view: LineView, fixed: Map<string, Size> = new Map()): Promise<Positioned> {
   const widen = new Map<string, number>()
   const nodeIds = new Set(view.nodes.map((n) => n.id))
   const ported = branchPorts(view)
   for (let round = 0; ; round++) {
-    const { positioned, stuck } = await layoutOnce(view, widen)
+    const { positioned, stuck } = await layoutOnce(view, widen, fixed)
     let changed = false
     if (round < WIDEN_ROUNDS) {
       for (const id of stuck) {
@@ -768,12 +816,16 @@ export async function layoutLineView(view: LineView): Promise<Positioned> {
   }
 }
 
-async function layoutOnce(view: LineView, widen: Map<string, number>): Promise<{ positioned: Positioned; stuck: string[] }> {
-  let built = toElkGraph(view, widen)
+async function layoutOnce(
+  view: LineView,
+  widen: Map<string, number>,
+  fixed: Map<string, Size>,
+): Promise<{ positioned: Positioned; stuck: string[] }> {
+  let built = toElkGraph(view, widen, new Set(), fixed)
   let result = await elk().layout(built.root)
   const via = longBranches(view, extract(built, result).boxes)
   if (via.size) {
-    built = toElkGraph(view, widen, via)
+    built = toElkGraph(view, widen, via, fixed)
     result = await elk().layout(built.root)
   }
   const { boxes, edges } = extract(built, result)

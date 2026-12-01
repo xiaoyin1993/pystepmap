@@ -398,7 +398,10 @@ describe('排版', () => {
     const want = cardHeaderWidth(b)
     expect(want).toBe(METRICS.card.maxWidth)
     expect(p.boxes[b.id].width).toBeGreaterThanOrEqual(want - EPS)
-    expect(p.boxes[b.id].height).toBeLessThan(want)
+    // 标题栏变宽不让卡片变高：和标题短的时候一样高
+    const short = project(chainFns, [chainLine])
+    const vs = buildLineView(short, CL, setOpen(emptyState(), 'drills', into(n2, CK.b), true))
+    expect(p.boxes[b.id].height).toBe((await laidOut(vs)).boxes[drillChainOf(vs, n2)[0].id].height)
     for (const c of v.cards) if (c.expanded) expect(p.boxes[c.id].width).toBeGreaterThanOrEqual(cardHeaderWidth(c) - EPS)
     const t = buildLineView(transfer, transfer.lines[0].sid, expandAllState(transfer, transfer.lines[0].sid))
     const pt = await laidOut(t)

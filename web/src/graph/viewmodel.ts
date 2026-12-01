@@ -37,21 +37,24 @@ import {
   type ProjectGraph,
   type Resolution,
 } from './types'
+import { laneEligible, laneFolds, laneId, stageIndexOf } from './lanes'
 
 // ---------------------------------------------------------------------------------------------------------------
 // 界面状态
 
 /**
  * 界面状态：只记用户改过的地方，没记的按默认（collapse.ts）。每处各自独立，改一处不影响别处。
- * 值都是"是否展开"：cards 任务卡片，folds 折叠占位（true = 展开），drills 钻入卡片（true = 钻入）。
+ * 值都是"是否展开"：cards 任务卡片，folds 折叠占位（true = 展开），drills 钻入卡片（true = 钻入），stages 栏
+ * （true = 展开；没记的是收起）。
  */
 export interface ViewState {
   cards: Record<string, boolean>
   folds: Record<string, boolean>
   drills: Record<string, boolean>
+  stages: Record<string, boolean>
 }
 
-export const emptyState = (): ViewState => ({ cards: {}, folds: {}, drills: {} })
+export const emptyState = (): ViewState => ({ cards: {}, folds: {}, drills: {}, stages: {} })
 
 /** 返回改了一处的新状态（不改原对象）。 */
 export function setOpen(state: ViewState, what: keyof ViewState, id: string, open: boolean): ViewState {
@@ -147,6 +150,8 @@ export interface NodeView {
   implicit: ImplicitKind | null
   /** 包含它的、已展开的最内层折叠区域的 id（界面可在那里放"收起"） */
   fold: string | null
+  /** 所在的栏（LaneView.id）；不在分栏的卡片里时为 null。钻入卡片里的节点跟着被钻入的那个步骤 */
+  lane: string | null
   /** 在函数图里的位置（fn.nodes 的下标），排版用来定同层的先后 */
   order: number
 }
@@ -197,6 +202,8 @@ export interface FoldView {
   order: number
   /** 里面有主干上的节点（主干穿过这个折叠） */
   trunk: boolean
+  /** 所在的栏；不在分栏的卡片里时为 null */
+  lane: string | null
 }
 
 export interface EdgeView {
@@ -230,6 +237,8 @@ export interface EdgeView {
    * 新增、删除；画成一条细的中性的线（同一条语句里调用的几个函数，按源码里出现的先后排，不一定是执行的先后）。
    */
   chain: boolean
+  /** 跨栏：图里的起点和终点不在同一栏（排版时不交给栏里的排法，另外走线） */
+  cross: boolean
 }
 
 /** 钻入链的连接线、钻入卡片上说"几个函数按什么先后排"的话 */
@@ -292,6 +301,36 @@ export interface CardView {
   anchor: NodeView | null
   /** 钻入卡片：在这个步骤的钻入链上排第几（从 0 起）；任务卡片为 0 */
   chainIndex: number
+  /** 钻入卡片：被钻入的步骤所在的栏；任务卡片、不在分栏的卡片里的为 null */
+  lane: string | null
+}
+
+/**
+ * 一栏：分栏的任务卡片里的一个阶段（见 lanes.ts）。收起的栏（默认）画成一张摘要卡片，它的节点、折叠、钻入卡片、
+ * 栏内的连线都不在视图里，跨栏连线的那一头接在栏的 id 上；展开的栏里是这个阶段的节点，自上而下。
+ */
+export interface LaneView {
+  /** `${卡片 id}/s${序号}` */
+  id: string
+  card: string
+  /** 第几栏，从 0 起 */
+  index: number
+  title: string
+  source: 'auto' | 'comment'
+  expanded: boolean
+  /** 这一栏的全部节点（画布节点 id），不论展开收起、有没有被折叠挡住；含归到这一栏的开始 / 结束等隐含节点 */
+  members: string[]
+  /** 同上，图内节点 id（标记、定位按它找，和 FoldView.keys 一样） */
+  keys: string[]
+  /** 摘要卡片上写的：这一栏第一个节点（不算隐含节点）的标题和副标题 */
+  first: { title: string; subtitle: string }
+  summary: {
+    /** 节点数（不算隐含节点） */
+    nodes: number
+    /** 这一栏里的结局（不含未捕获异常退出），按节点顺序 */
+    ends: { kind: EndKind | null; title: string }[]
+    endKinds: EndKind[]
+  }
 }
 
 export interface LineView {
@@ -304,6 +343,8 @@ export interface LineView {
   folds: FoldView[]
   edges: EdgeView[]
   links: LinkView[]
+  /** 分栏的卡片的栏，按卡片、再按先后；没有分栏的卡片时为空 */
+  lanes: LaneView[]
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -418,10 +459,20 @@ function buildContent(
   fn: FunctionGraph,
   children: Map<string, string>,
   drillChain: Set<string>,
+  inheritedLane: string | null = null,
 ): Content {
   const { project, state, out } = ctx
   const a = analysisOf(fn, ctx.options)
   const cardId = card.id
+  // 分栏：任务卡片的函数有阶段时，节点各归一栏；钻入卡片不再分，里面的东西跟着被钻入的步骤所在的栏
+  const laned = card.kind === 'task' && laneEligible(fn, ctx.options.lanes ?? false)
+  const stageOf = new Map<string, number>()
+  if (laned) for (const n of fn.nodes) stageOf.set(n.id, stageIndexOf(fn, n))
+  const laneOf = (key: string): string | null => (laned ? laneId(cardId, stageOf.get(key)!) : inheritedLane)
+  const laneOpen = (key: string): boolean => !laned || state.stages?.[laneId(cardId, stageOf.get(key)!)] === true
+  /** 收起的栏的 id（连线接在它们上面） */
+  const closedLanes = new Set<string>()
+  const folds = laned ? laneFolds(a, stageOf) : a.folds
   const nodeIdOf = (n: GraphNode) => `${cardId}/${nodeSid(n)}`
   const content: Content = { fn, entry: new Map(), exit: new Map(), drilled: new Map() }
   const represent = (key: string, entry: string, exit = entry) => {
@@ -432,10 +483,10 @@ function buildContent(
   const connectors: EdgeView[] = []
 
   // 折叠区域：每个区域的 id、是否折叠；从外到内的祖先链
-  const regionById = new Map(a.folds.map((f) => [f.key, f]))
+  const regionById = new Map(folds.map((f) => [f.key, f]))
   const foldId = (key: string) => `${cardId}/fold:${key}`
   const collapsed = new Map(
-    a.folds.map((f) => {
+    folds.map((f) => {
       const open = state.folds[foldId(f.key)] ?? !f.defaultCollapsed
       return [f.key, !open] as const
     }),
@@ -447,7 +498,7 @@ function buildContent(
   }
   // 每个节点所在的区域（最内层）
   const innermost = new Map<string, string>()
-  for (const f of [...a.folds].sort((x, y) => y.members.length - x.members.length)) {
+  for (const f of [...folds].sort((x, y) => y.members.length - x.members.length)) {
     for (const m of f.members) innermost.set(m, f.key) // 小的后写，覆盖大的
   }
   const hiddenBy = (key: string | undefined): string | null => {
@@ -458,7 +509,8 @@ function buildContent(
 
   // 折叠区域的视图
   const visibleFolds = new Set<string>()
-  for (const f of a.folds) {
+  for (const f of folds) {
+    if (!laneOpen(f.members[0])) continue // 在收起的栏里，看不见
     const chain = chainOf(f.key)
     const outer = chain.slice(0, -1).find((k) => collapsed.get(k))
     if (outer !== undefined) continue // 在折叠着的更大区域里，看不见
@@ -467,6 +519,12 @@ function buildContent(
 
   // 节点
   for (const n of fn.nodes) {
+    if (!laneOpen(n.id)) {
+      const lane = laneOf(n.id)!
+      closedLanes.add(lane)
+      represent(n.id, lane)
+      continue
+    }
     const hidden = hiddenBy(innermost.get(n.id))
     if (hidden !== null) {
       represent(n.id, foldId(hidden))
@@ -527,6 +585,7 @@ function buildContent(
       trunk: a.trunkSet.has(n.id),
       implicit: implicitKind(n),
       fold: fold !== undefined ? foldId(fold) : null,
+      lane: laneOf(n.id),
       order: a.order.get(n.id)!,
     }
     const open = drills.filter((d) => d.open)
@@ -558,10 +617,11 @@ function buildContent(
           summary: cardSummary(callee),
           anchor: view,
           chainIndex: i,
+          lane: view.lane,
         }
         out.cards.push(drillCard)
         // 链上相邻的卡片是同一条语句里的并列调用：各自往下钻的路（drillChain）只加上自己
-        const inner = buildContent(ctx, drillCard, callee, children, new Set([...drillChain, callee.key]))
+        const inner = buildContent(ctx, drillCard, callee, children, new Set([...drillChain, callee.key]), view.lane)
         chain.push({ card: drillCard.id, fn: callee.key, content: inner })
         if (i > 0) {
           const prev = chain[i - 1].card
@@ -578,6 +638,7 @@ function buildContent(
             trunk: false,
             keys: [],
             chain: true,
+            cross: false,
           })
         }
       })
@@ -589,9 +650,33 @@ function buildContent(
     }
   }
 
+  // 栏
+  if (laned) {
+    fn.stages!.forEach((stage, index) => {
+      const ns = fn.nodes.filter((n) => stageOf.get(n.id) === index)
+      const real = ns.filter((n) => implicitKind(n) === null)
+      const ends = ns
+        .filter((n) => n.type === 'end' && implicitKind(n) !== 'uncaught')
+        .map((n) => ({ kind: n.end_kind, title: fullTitle(n) }))
+      const id = laneId(cardId, index)
+      out.lanes.push({
+        id,
+        card: cardId,
+        index,
+        title: stage.title,
+        source: stage.source,
+        expanded: state.stages?.[id] === true,
+        members: ns.map(nodeIdOf),
+        keys: ns.map((n) => n.id),
+        first: { title: (real[0] ?? ns[0])?.title ?? stage.title, subtitle: (real[0] ?? ns[0])?.subtitle ?? '' },
+        summary: { nodes: real.length, ends, endKinds: END_ORDER.filter((k) => ends.some((e) => e.kind === k)) },
+      })
+    })
+  }
+
   // 折叠占位
   const foldViewIds = new Set<string>()
-  for (const f of a.folds) {
+  for (const f of folds) {
     if (!visibleFolds.has(f.key)) continue
     const members = f.members.map((m) => a.nodes.get(m)!)
     const memberSet = new Set(f.members)
@@ -649,6 +734,7 @@ function buildContent(
       },
       order: a.order.get(f.members[0])!,
       trunk: members.some((m) => a.trunkSet.has(m.id)),
+      lane: laneOf(f.members[0]),
     })
   }
 
@@ -659,12 +745,14 @@ function buildContent(
     const s = content.exit.get(e.src)
     const d = content.entry.get(e.dst)
     if (s === undefined || d === undefined) continue
-    if (s === d && foldViewIds.has(s)) continue
+    if (s === d && (foldViewIds.has(s) || closedLanes.has(s))) continue
     const trunk = trunkNext.get(e.src) === e.dst && e.kind !== 'raise' && !a.back.has(e)
-    // 起点被折叠时，从占位节点出发的连线不再是那个判断节点的分支
-    const fromFold = foldViewIds.has(s)
+    // 起点被折叠（或在收起的栏里）时，从占位节点、摘要卡片出发的连线不再是那个判断节点的分支
+    const fromLane = closedLanes.has(s)
+    const fromFold = foldViewIds.has(s) || fromLane
     const branch = fromFold ? null : edgeBranch(a.nodes.get(e.src), e, a.matchNodes.has(e.src))
-    const id = `e:${s}->${d}:${e.kind}${branch !== null ? `:${enc(branch)}` : ''}`
+    // 从收起的栏出发、到同一个地方的几条线并成一条
+    const id = fromLane ? `e:${s}->${d}` : `e:${s}->${d}:${e.kind}${branch !== null ? `:${enc(branch)}` : ''}`
     const key = `${e.src}|${e.dst}|${e.kind}|${e.label}`
     const prev = seen.get(id)
     if (prev) {
@@ -686,6 +774,7 @@ function buildContent(
       trunk,
       keys: [key],
       chain: false,
+      cross: laned && stageOf.get(e.src) !== stageOf.get(e.dst),
     }
     seen.set(id, view)
     out.edges.push(view)
@@ -771,6 +860,7 @@ function buildView(project: ProjectGraph, line: FlowLine, state: ViewState, opti
     folds: [],
     edges: [],
     links: [],
+    lanes: [],
   }
   const ctx: Ctx = { project, state, options, common: new Set(project.common_tasks), firstCard: new Map(), out }
   const ref = lineRef(line)
@@ -825,6 +915,7 @@ function buildView(project: ProjectGraph, line: FlowLine, state: ViewState, opti
       summary: cardSummary(fn),
       anchor: null,
       chainIndex: 0,
+      lane: null,
     }
     out.cards.push(card)
     if (expanded && fn) {
@@ -906,14 +997,15 @@ export function expandEverythingState(
   lineSid: string,
   base: ViewState = emptyState(),
   maxDrills = MAX_EXPAND_DRILLS,
+  options: Partial<CollapseOptions> = {},
 ): { state: ViewState; more: boolean } {
   const line = findLine(project, lineSid)
   let state = base
   let drilled = 0
   let more = false
   for (let round = 0; round < 200; round++) {
-    state = expandAll(project, line, state, {})
-    const view = buildView(project, line, state, {})
+    state = expandAll(project, line, state, options)
+    const view = buildView(project, line, state, options)
     let next = state
     more = false
     for (const n of drillSteps(view)) {
@@ -980,7 +1072,7 @@ export function expandAllFunctionState(
 }
 
 function expandAll(project: ProjectGraph, line: FlowLine, base: ViewState, options: Partial<CollapseOptions>): ViewState {
-  let state: ViewState = { cards: { ...base.cards }, folds: { ...base.folds }, drills: { ...base.drills } }
+  let state: ViewState = { cards: { ...base.cards }, folds: { ...base.folds }, drills: { ...base.drills }, stages: { ...base.stages } }
   // 嵌套的折叠区域在外层展开后才看得见：反复展开到没有折叠着的为止
   for (let round = 0; round < 50; round++) {
     const view = buildView(project, line, state, options)
@@ -994,6 +1086,12 @@ function expandAll(project: ProjectGraph, line: FlowLine, base: ViewState, optio
     for (const f of view.folds) {
       if (f.collapsed) {
         state = setOpen(state, 'folds', f.id, true)
+        changed = true
+      }
+    }
+    for (const l of view.lanes) {
+      if (!l.expanded) {
+        state = setOpen(state, 'stages', l.id, true)
         changed = true
       }
     }

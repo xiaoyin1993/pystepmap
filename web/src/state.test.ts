@@ -247,6 +247,8 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', be.fetchFn)
   vi.resetModules()
   S = await import('./state')
+  // 这里的用例看的是纵向的排法（节点都在画布上）；分栏的用例自己打开（"分栏"一节）
+  S.laneMode.value = false
 })
 
 afterEach(() => {
@@ -462,7 +464,7 @@ describe('重新分析', () => {
     await S.reanalyze()
     await settled('pa')
     expect(S.lineSid.value).toBe(mini.lines[1].sid)
-    expect(S.viewState.value).toEqual({ cards: {}, folds: {}, drills: {} })
+    expect(S.viewState.value).toEqual({ cards: {}, folds: {}, drills: {}, stages: {} })
     expect(S.layoutReason.value).toBe('line')
     const texts = S.notices.value.map((n) => n.text)
     expect(texts.some((t) => t.includes('「受理请求」在新的分析结果里没有了，已回到列表第一条'))).toBe(true)
@@ -1779,5 +1781,109 @@ describe('钻入链：一个步骤同时钻入它调用的几个函数', () => {
     await until(() => chain().length === 3, '都钻入')
     expect(chain()).toEqual([CK.a, CK.b, CK.c])
     expect(into(step, CK.a)).toBe(a.id)
+  })
+})
+
+describe('分栏', () => {
+  async function openLaned() {
+    S.laneMode.value = true
+    await S.init()
+    await settled('pa')
+    await S.selectProject('pb')
+    await settled('pb')
+    await until(() => (S.view.value?.lanes.length ?? 0) > 0, '分栏的视图')
+  }
+  const runFn = () => Object.values(S.project.value!.functions).find((f) => f.qualname === 'TransferWorkflow.run')!
+  const stopAt = (title: string) => {
+    const f = runFn()
+    const n = f.nodes.find((x) => x.title === title)!
+    return { functionKey: f.key, nodeId: n.id, kind: 'changed' as const, text: '', where: '', task: f.key, path: [] }
+  }
+
+  it('默认 7 栏都收起；点一栏展开，再点收起', async () => {
+    await openLaned()
+    expect(S.view.value!.lanes.map((l) => l.expanded)).toEqual(Array(7).fill(false))
+    expect(S.view.value!.nodes).toEqual([])
+    const lane = S.view.value!.lanes[1]
+    S.toggleLane(lane)
+    await until(() => S.view.value!.lanes[1].expanded, '展开第 2 栏')
+    expect(S.view.value!.nodes.map((n) => n.title)).toContain('参数校验')
+    expect(S.layout.value!.boxes[lane.id].kind).toBe('lane')
+    S.toggleLane(S.view.value!.lanes[1])
+    await until(() => !S.view.value!.lanes[1].expanded, '收起第 2 栏')
+    expect(S.view.value!.nodes).toEqual([])
+  })
+
+  it('定位到收起的栏里的节点：先展开那一栏，别的栏不动，选中它', async () => {
+    await openLaned()
+    await S.revealElement(stopAt('查询可用余额'), true)
+    const v = S.view.value!
+    expect(v.lanes.map((l) => l.expanded)).toEqual([false, false, false, true, false, false, false])
+    const n = v.nodes.find((x) => x.title === '查询可用余额')!
+    expect(S.viewState.value.stages[v.lanes[3].id]).toBe(true)
+    expect(S.selection.value).toEqual({ kind: 'node', id: n.id })
+    expect(S.layout.value!.boxes[n.id]).toBeTruthy()
+  })
+
+  it('收起选中节点所在的栏：选择清掉，不报错；选中的在别的栏时留着', async () => {
+    await openLaned()
+    await S.revealElement(stopAt('查询可用余额'), true)
+    await S.revealElement(stopAt('参数校验'), true)
+    const sel = S.selection.value!
+    S.toggleLane(S.view.value!.lanes[3])
+    await until(() => !S.view.value!.lanes[3].expanded, '收起第 4 栏')
+    expect(S.selection.value).toEqual(sel)
+    S.toggleLane(S.view.value!.lanes[1])
+    await until(() => !S.view.value!.lanes[1].expanded, '收起第 2 栏')
+    expect(S.selection.value).toBeNull()
+    expect(S.error.value).toBe('')
+  })
+
+  it('全部展开把栏都打开；恢复默认都收起', async () => {
+    await openLaned()
+    S.expandAll()
+    await until(() => S.view.value!.lanes.every((l) => l.expanded), '全部展开')
+    expect(S.view.value!.nodes.length).toBeGreaterThan(20)
+    S.resetDefault()
+    await until(() => S.view.value!.lanes.every((l) => !l.expanded), '恢复默认')
+    expect(S.viewState.value).toEqual({ cards: {}, folds: {}, drills: {}, stages: {} })
+  })
+
+  it('换成纵向：没有栏，节点都在画布上；再换回分栏', async () => {
+    await openLaned()
+    S.setLaneMode(false)
+    await until(() => S.view.value!.lanes.length === 0, '纵向')
+    expect(S.view.value!.nodes.length).toBeGreaterThan(5)
+    S.setLaneMode(true)
+    await until(() => S.view.value!.lanes.length === 7, '分栏')
+  })
+})
+
+describe('最大化画布', () => {
+  it('最大化、还原各适应一次屏幕（等布局换好之后）；setMaximized 同一个值不重复', async () => {
+    await S.init()
+    await settled('pa')
+    expect(S.maximized.value).toBe(false)
+    const before = S.canvasCommand.value?.seq ?? 0
+    S.toggleMaximized()
+    expect(S.maximized.value).toBe(true)
+    await until(() => (S.canvasCommand.value?.seq ?? 0) > before && S.canvasCommand.value?.type === 'fit', '最大化后适应屏幕')
+    const mid = S.canvasCommand.value!.seq
+    S.setMaximized(true)
+    await new Promise((r) => setTimeout(r, 150))
+    expect(S.canvasCommand.value!.seq).toBe(mid)
+    S.setMaximized(false)
+    expect(S.maximized.value).toBe(false)
+    await until(() => S.canvasCommand.value!.seq > mid, '还原后适应屏幕')
+  })
+
+  it('两边的栏各自收起、展开，互不影响', () => {
+    expect(S.sideCollapsed.value).toEqual({ list: false, detail: false })
+    S.toggleSide('list')
+    expect(S.sideCollapsed.value).toEqual({ list: true, detail: false })
+    S.toggleSide('detail')
+    expect(S.sideCollapsed.value).toEqual({ list: true, detail: true })
+    S.toggleSide('list')
+    expect(S.sideCollapsed.value).toEqual({ list: false, detail: true })
   })
 })

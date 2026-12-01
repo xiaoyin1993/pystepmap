@@ -826,3 +826,47 @@ describe('钻入链上的运行标注', () => {
     expect(revealWalkedState(chainProject, CL, overlay, r.state)).toMatchObject({ opened: 0, state: r.state })
   })
 })
+
+// ---------------------------------------------------------------------------------------------------------------
+// 分栏：收起的栏上的运行标注；选了测试把走过的栏展开
+
+describe('分栏：收起的栏', () => {
+  const ON = { lanes: true }
+  // 转账 run 分两栏：校验（校验、金额不对？、记下拒绝原因、拒绝）｜逐笔（逐笔、记账、派发通知、完成）
+  const staged = {
+    ...run,
+    stages: [
+      { title: '校验', line: 3, end_line: 5, source: 'auto' as const },
+      { title: '逐笔', line: 6, end_line: 60, source: 'auto' as const },
+    ],
+  }
+  const g = { ...graph, functions: { ...graph.functions, [K.run]: staged } }
+  const rejectedTest = {
+    ...okTest,
+    functions: { [fsid(run)]: fnRun(run, [['start', 1, 0], ['step:n2', 1, 5], ['cond:n3', 1, 5], ['step:n10', 1, 5], ['end:n4', 1, 0]], { 'cond:n3|step:n10': 1, 'step:n10|end:n4': 1 }, { 'end:n4|return|': 1 }) },
+  }
+  const rejected = buildRunOverlay(g, paths([rejectedTest]), T_OK, LINE)
+  const view = (state = emptyState()) => buildLineView(g, LINE, state, ON)
+
+  it('走过的栏有蓝点，没走到的变暗；失败停在里面的栏画红圈；里面没走到的结局记在栏上', () => {
+    const v = view()
+    expect(v.lanes.map((l) => l.title)).toEqual(['校验', '逐笔'])
+    const [a, b] = v.lanes.map((l) => l.id)
+    const m = runMarks(v, g, rejected, { functionKey: K.run, nodeId: 'n4' }, new Map(), new Map())
+    expect(runNodeClasses(m, a, 'fold')).toEqual(['run-inside', 'run-stop'])
+    expect(runNodeClasses(m, b, 'fold')).toEqual(['run-dim'])
+    expect(m.stops).toEqual(new Set([a]))
+    const unc = runMarks(v, g, null, null, new Map([[K.run, new Set(['n8'])]]), new Map())
+    expect(unc.uncovered.get(b) ?? unc.uncoveredInside.get(b)).toBeTruthy()
+    expect(unc.uncovered.has(a) || unc.uncoveredInside.has(a)).toBe(false)
+  })
+
+  it('选了测试：走过的栏展开，没走到的不动', () => {
+    const r = revealWalkedState(g, LINE, rejected, emptyState(), ON)
+    const v = view(r.state)
+    expect(v.lanes.map((l) => l.expanded)).toEqual([true, false])
+    expect(r.opened).toBeGreaterThan(0)
+    // 不开分栏时不动栏
+    expect(revealWalkedState(g, LINE, rejected, emptyState()).state.stages).toEqual({})
+  })
+})

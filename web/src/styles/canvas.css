@@ -7,7 +7,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--canvas);
+  background: var(--cv);
 }
 .canvas-head {
   padding: 14px 18px 10px;
@@ -180,11 +180,11 @@
   font-family: var(--sans);
   color: var(--text);
 }
-/* 选中（也是"定位到"落下的框）：纯白粗框，画在流程变化 / 运行的外圈（box-shadow，占到 --ring × 2）外面再空一道，
+/* 选中（也是"定位到"落下的框）：青色粗框，画在流程变化 / 运行的外圈（box-shadow，占到 --ring × 2）外面再空一道，
    不和绿色 / 琥珀色 / 蓝色的外圈贴在一起糊成一圈；粗细跟着 --ring，地图模式里随缩放加粗 */
 .fm-leaf.selected,
 .fm-card.is-closed.selected {
-  outline: calc(var(--ring) * 1.5) solid #fff;
+  outline: calc(var(--ring) * 1.5) solid var(--focus);
   outline-offset: calc(var(--ring) * 2 + 3px);
 }
 /* 展开的卡片很大，选中时只亮标题栏 */
@@ -196,70 +196,105 @@
   outline-offset: 3px;
 }
 
-/* 步骤、判断、循环、捕获 */
+/* 步骤、判断、循环、捕获：圆角卡片。右上角类型色的圆点，标题、副标题，最下面一行类型胶囊。颜色只落在圆点和胶囊上
+   （--tc 是类型色），卡片本身都是一个底色；主线上的卡片描边亮一档。 */
 .fm-block {
-  display: flex;
-  align-items: flex-start;
-  padding: calc(var(--n-pady) - 1px) calc(var(--n-padx) - 1px);
-  background: #212227;
-  border: 1px solid #34363e;
-  border-radius: 8px;
+  --tc: var(--task);
+  padding: calc(var(--n-pady) - 2px) calc(var(--n-padx) - 2px);
+  background: var(--node);
+  border: 2px solid var(--node-line);
+  border-radius: 14px;
   cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+.fm-block.is-cond {
+  --tc: var(--decision);
+}
+.fm-block.is-loop {
+  --tc: var(--loop);
+}
+.fm-block.is-catch {
+  --tc: var(--catch);
 }
 .fm-block.trunk {
-  background: #2a2b31;
-  border-color: #575a67;
+  border-color: #48526c;
 }
-.fm-block:hover {
-  border-color: #8b8e9a;
+.fm-block:hover,
+.fm-pill.is-card:hover {
+  border-color: var(--surface-hover);
 }
-.fm-block .ico {
-  width: var(--n-icon);
-  height: var(--n-title-lh);
-  flex: none;
-  display: flex;
-  align-items: center;
-  color: #858894;
+.fm-block.selected,
+.fm-pill.is-card.selected {
+  border-color: var(--focus);
+  background: var(--surface-selected);
 }
-.fm-block .txt {
-  flex: 1;
-  min-width: 0;
+.fm-leaf > .dot {
+  position: absolute;
+  top: 13px;
+  right: 13px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tc);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tc) 22%, transparent);
 }
-.fm-block .title {
+.fm-leaf > .title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+  padding-right: var(--n-dot);
   font-size: var(--n-title);
   line-height: var(--n-title-lh);
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-soft);
 }
-.fm-block.trunk .title {
-  color: #f4f5f8;
+.fm-leaf.trunk > .title,
+.fm-pill.is-card > .title {
+  color: #f1f3f8;
 }
 .fm-block .sub {
-  display: flex;
-  align-items: center;
-  gap: var(--chip-gap);
   height: var(--n-sub-lh);
-  margin-top: 2px;
+  margin-top: 3px;
 }
 .fm-block .code {
-  flex: 1 1 auto;
-  min-width: 0;
+  display: block;
   font-family: var(--mono);
   font-size: var(--n-sub);
   line-height: var(--n-sub-lh);
-  color: #8d909c;
+  color: var(--faint);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.fm-leaf > .row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--chip-gap);
+  height: var(--n-pill);
+}
+.fm-leaf > .row .pill {
+  flex: none;
+  font-size: var(--n-pill-font);
+  line-height: 18px;
+  padding: 0 calc(var(--n-pill-padx) - 1px);
+  border-radius: 999px;
+  color: var(--tc);
+  border: 1px solid color-mix(in srgb, var(--tc) 45%, transparent);
+  background: color-mix(in srgb, var(--tc) 13%, transparent);
+  white-space: nowrap;
 }
 .fm-block .chips {
   display: flex;
   flex: none;
   gap: var(--chip-gap);
+  padding-bottom: 2px;
+}
+.fm-block .drill {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  height: 20px;
 }
 .chip {
   font-size: var(--chip-font);
@@ -287,36 +322,7 @@
   border-color: #b04a5d;
 }
 
-.fm-block.is-cond {
-  background: #27221a;
-  border-color: #8a6224;
-}
-.fm-block.is-cond.trunk {
-  background: #2e281d;
-  border-color: #c88b30;
-}
-.fm-block.is-cond .ico {
-  color: var(--decision);
-}
-.fm-block.is-loop {
-  background: #1b2726;
-  border-color: #1f6b62;
-}
-.fm-block.is-loop.trunk {
-  border-color: #2a9a8c;
-}
-.fm-block.is-loop .ico {
-  color: var(--loop);
-}
-.fm-block.is-catch {
-  background: #291a25;
-  border-color: #7d2e5e;
-}
-.fm-block.is-catch .ico {
-  color: var(--catch);
-}
-
-/* 钻入按钮（占类型图标的位置） */
+/* 钻入按钮（节点最下面一行的右边） */
 .ico-btn {
   all: unset;
   box-sizing: border-box;
@@ -427,15 +433,41 @@
 .fm-pill.implicit {
   border-style: dashed;
 }
+/* 代码里写出来的结局：卡片（尺寸同步骤），圆点和胶囊用结局的颜色，描边带一点结局色 */
+.fm-pill.is-card {
+  display: block;
+  padding: calc(var(--n-pady) - 2px) calc(var(--n-padx) - 2px);
+  border-width: 2px;
+  border-radius: 14px;
+  font-size: inherit;
+  background: var(--node);
+  transition: border-color 0.12s, background 0.12s;
+}
+.fm-pill.is-card.end-ok {
+  --tc: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--node-line));
+}
+.fm-pill.is-card.end-skipped {
+  --tc: var(--skipped);
+  border-color: color-mix(in srgb, var(--skipped) 45%, var(--node-line));
+}
+.fm-pill.is-card.end-failed {
+  --tc: var(--failed);
+  border-color: color-mix(in srgb, var(--failed) 45%, var(--node-line));
+}
+.fm-pill.is-card.end-exception {
+  --tc: var(--exception);
+  border-color: color-mix(in srgb, var(--exception) 45%, var(--node-line));
+}
 
 /* 折叠占位 */
 .fm-fold {
   display: flex;
   align-items: flex-start;
   padding: calc(var(--f-pady) - 1px) calc(var(--f-padx) - 1px);
-  background: #18191d;
-  border: 1px dashed #6b6e7a;
-  border-radius: 8px;
+  background: #1a1f2b;
+  border: 1px dashed #5b6580;
+  border-radius: 12px;
   cursor: pointer;
   overflow: hidden;
 }
@@ -489,6 +521,8 @@
   font-size: var(--f-sub);
   line-height: var(--f-sub-lh);
   color: var(--muted);
+  /* 详情栏也有一个 .detail（带底色），这里不要它的底色 */
+  background: none;
 }
 .fm-fold .dtext {
   flex: 1 1 auto;
@@ -661,20 +695,31 @@
 
 .fm-edge .line {
   fill: none;
-  stroke: #646775;
-  stroke-width: calc(1.3px * var(--sz, 1));
+  stroke: #56617d;
+  stroke-width: calc(1.5px * var(--sz, 1));
   stroke-linejoin: round;
 }
 .fm-edge .head {
-  fill: #646775;
+  fill: #56617d;
   transform: scale(var(--sz, 1));
 }
 .fm-edge.trunk .line {
-  stroke: #cfd2db;
-  stroke-width: calc(2.4px * var(--sz, 1));
+  stroke: #9aa5c0;
+  stroke-width: calc(2px * var(--sz, 1));
 }
 .fm-edge.trunk .head {
-  fill: #cfd2db;
+  fill: #9aa5c0;
+}
+/* 选中了一个节点：和它相连的线亮起来，别的线退后（运行路径、新增的连线的着色照旧，写在后面） */
+.fm-edge.sel-near .line {
+  stroke: var(--focus);
+  stroke-width: calc(2.2px * var(--sz, 1));
+}
+.fm-edge.sel-near .head {
+  fill: var(--focus);
+}
+.fm-edge.sel-far {
+  opacity: 0.35;
 }
 .fm-edge.k-loop_back .line {
   stroke: var(--loop);
@@ -775,6 +820,12 @@
 
 /* ------------------------------------------------------------------ 地图模式（缩得很小） */
 
+.fm-map .fm-leaf > .title,
+.fm-map .fm-leaf > .sub,
+.fm-map .fm-leaf > .row,
+.fm-map .fm-leaf > .dot,
+.fm-map .fm-stage > *,
+.fm-map .fm-lane .lane-head > *,
 .fm-map .fm-leaf .txt,
 .fm-map .fm-leaf .ico,
 .fm-map .fm-pill .pill-text,
@@ -793,6 +844,10 @@
 }
 .fm-map .fm-block.trunk {
   background: #a2a6b3;
+}
+.fm-map .fm-stage {
+  background: #a2a6b3;
+  border-color: transparent;
 }
 .fm-map .fm-block.is-cond {
   background: var(--decision);
@@ -905,14 +960,14 @@
 .fm-leaf.mark-added,
 .fm-card.has-added {
   box-shadow:
-    0 0 0 var(--ring) var(--canvas),
+    0 0 0 var(--ring) var(--cv),
     0 0 0 calc(var(--ring) * 2) var(--ok);
 }
 .fm-leaf.mark-changed,
 .fm-card.k-task.is-closed.has-change,
 .fm-fold-box.has-change .fm-fold {
   box-shadow:
-    0 0 0 var(--ring) var(--canvas),
+    0 0 0 var(--ring) var(--cv),
     0 0 0 calc(var(--ring) * 2) var(--decision);
 }
 .fm-mark,
@@ -1023,6 +1078,7 @@
 /* 没走到的节点、折叠占位、没执行过的卡片、没走过的连线：变暗 */
 .fm-leaf.run-dim,
 .fm-fold-box.run-dim,
+.fm-stage-box.run-dim,
 .fm-card.run-dim {
   opacity: 0.32;
 }
@@ -1073,7 +1129,8 @@
 }
 /* 收起的卡片、折叠占位里有走过的节点：左上角一个蓝点 */
 .fm-card.run-inside::before,
-.fm-fold-box.run-inside::before {
+.fm-fold-box.run-inside::before,
+.fm-stage-box.run-inside::before {
   content: '';
   position: absolute;
   z-index: 2;
@@ -1083,24 +1140,26 @@
   height: 9px;
   border-radius: 50%;
   background: var(--task);
-  box-shadow: 0 0 0 2px var(--canvas);
+  box-shadow: 0 0 0 2px var(--cv);
   pointer-events: none;
 }
 /* 回放正走到这里：亮蓝外圈加一点光晕（只在回放时，回放完换回正常的样子） */
 .fm-leaf.run-current,
 .fm-card.run-current,
-.fm-fold-box.run-current .fm-fold {
+.fm-fold-box.run-current .fm-fold,
+.fm-stage-box.run-current .fm-stage {
   box-shadow:
-    0 0 0 var(--ring) var(--canvas),
+    0 0 0 var(--ring) var(--cv),
     0 0 0 calc(var(--ring) * 2) var(--task-soft),
     0 0 16px 3px color-mix(in srgb, var(--task) 60%, transparent);
 }
 /* 失败的测试停在这里：红色外圈 */
 .fm-leaf.run-stop,
 .fm-card.run-stop,
-.fm-fold-box.run-stop .fm-fold {
+.fm-fold-box.run-stop .fm-fold,
+.fm-stage-box.run-stop .fm-stage {
   box-shadow:
-    0 0 0 var(--ring) var(--canvas),
+    0 0 0 var(--ring) var(--cv),
     0 0 0 calc(var(--ring) * 2) var(--failed);
 }
 /* 没有测试走到的结局：红色虚线框；运行之后代码改过、对不上的：灰色虚线框 */
@@ -1145,7 +1204,7 @@
 .fm-card.run-uncertain::before,
 .fm-fold-box.run-uncertain::before {
   content: '不确定有没有走到';
-  color: var(--canvas);
+  color: var(--cv);
   background: var(--muted);
 }
 @keyframes fm-unc-pulse {
@@ -1258,7 +1317,7 @@
   font: 600 10.5px/16px var(--sans);
   color: #1a0b0b;
   background: var(--failed);
-  box-shadow: 0 0 0 2px var(--canvas);
+  box-shadow: 0 0 0 2px var(--cv);
   pointer-events: none;
 }
 .fm-leaf.req-kind::before,
@@ -1351,4 +1410,175 @@
   stroke-width: 10px;
   pointer-events: stroke;
   cursor: default;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------
+   分栏：栏的色带、栏头，收起的栏的摘要卡片（尺寸 = METRICS.lane / METRICS.stage） */
+.vue-flow__node.fm-lane-node {
+  pointer-events: none !important;
+}
+.fm-lane {
+  box-sizing: border-box;
+  padding: var(--lane-pad);
+  background: var(--lane);
+  border: 1px solid var(--lane-line);
+  border-radius: 16px;
+  font-family: var(--sans);
+}
+.fm-lane .lane-head {
+  pointer-events: auto;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: var(--lane-head);
+  padding: 0 12px;
+  background: var(--lane-head-bg);
+  border: 1px solid var(--lane-line);
+  border-radius: 12px;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: var(--lane-font);
+  text-align: left;
+  cursor: pointer;
+}
+.fm-lane .lane-head .no {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--faint);
+}
+.fm-lane .lane-head .nm {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fm-lane .lane-head .tg {
+  flex: none;
+  font-size: 11px;
+  color: var(--faint);
+}
+.fm-lane .lane-head:hover,
+.fm-lane .lane-head:focus-visible {
+  border-color: var(--focus);
+  color: var(--text);
+  outline: none;
+}
+.fm-lane .lane-head:hover .tg,
+.fm-lane .lane-head:focus-visible .tg {
+  color: var(--focus);
+}
+
+.fm-stage-box {
+  position: relative;
+}
+.fm-stage {
+  --tc: var(--task);
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: calc(var(--s-padt) - 2px) calc(var(--s-padx) - 2px) 0;
+  background: var(--surface);
+  border: 2px solid var(--surface-line);
+  border-radius: 14px;
+  cursor: pointer;
+  transition: border-color 0.12s, transform 0.12s, box-shadow 0.12s;
+}
+.fm-stage.tone-ok {
+  --tc: var(--ok);
+}
+.fm-stage:hover,
+.fm-stage:focus-visible {
+  border-color: var(--surface-hover);
+  transform: translateY(-1px);
+  outline: none;
+}
+.fm-stage.selected {
+  border-color: var(--focus);
+  background: var(--surface-selected);
+  box-shadow: 0 0 0 3px var(--focus-halo);
+}
+.fm-stage .dot {
+  position: absolute;
+  top: 13px;
+  right: 13px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tc);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--tc) 22%, transparent);
+}
+.fm-stage .title {
+  padding-right: 20px;
+  font-size: var(--s-title);
+  line-height: var(--s-title-lh);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fm-stage .sub {
+  height: var(--s-sub-lh);
+  font-family: var(--mono);
+  font-size: var(--s-sub);
+  line-height: var(--s-sub-lh);
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fm-stage .row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: var(--s-pill);
+  overflow: hidden;
+}
+.fm-stage .pill {
+  flex: none;
+  font-size: 11.5px;
+  line-height: 18px;
+  padding: 0 8px;
+  border-radius: 999px;
+  color: var(--tc);
+  border: 1px solid color-mix(in srgb, var(--tc) 45%, transparent);
+  background: color-mix(in srgb, var(--tc) 13%, transparent);
+}
+.fm-stage .more {
+  position: absolute;
+  right: 9px;
+  bottom: 9px;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 7px;
+  color: var(--text-soft);
+  background: var(--lane-head-bg);
+  border: 1px solid var(--lane-line);
+  border-radius: 7px;
+}
+.fm-stage:hover .more {
+  color: var(--focus);
+  border-color: var(--focus);
+}
+.fm-stage-box.has-change .fm-stage,
+.fm-stage-box.mark-changed .fm-stage {
+  box-shadow: 0 0 0 2px var(--cv), 0 0 0 4px var(--decision);
+}
+.fm-stage-box.mark-added .fm-stage {
+  box-shadow: 0 0 0 2px var(--cv), 0 0 0 4px var(--ok);
+}
+.fm-stage-box > .fm-count,
+.fm-stage-box > .fm-run-unc {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  cursor: pointer;
+}
+.lane-switch {
+  margin-right: 4px;
 }

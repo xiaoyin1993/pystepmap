@@ -2044,7 +2044,51 @@
       "unresolved": [],
       "rule": "pystepkit",
       "name": "TransferWorkflow",
-      "version": "1.0"
+      "version": "1.0",
+      "stages": [
+        {
+          "title": "查询请求状态",
+          "line": 86,
+          "end_line": 90,
+          "source": "auto"
+        },
+        {
+          "title": "参数校验",
+          "line": 91,
+          "end_line": 95,
+          "source": "auto"
+        },
+        {
+          "title": "超过单笔限额",
+          "line": 96,
+          "end_line": 99,
+          "source": "auto"
+        },
+        {
+          "title": "查询可用余额",
+          "line": 100,
+          "end_line": 104,
+          "source": "auto"
+        },
+        {
+          "title": "需要人工复核",
+          "line": 105,
+          "end_line": 108,
+          "source": "auto"
+        },
+        {
+          "title": "冻结资金",
+          "line": 109,
+          "end_line": 116,
+          "source": "auto"
+        },
+        {
+          "title": "生成记账分录",
+          "line": 117,
+          "end_line": 121,
+          "source": "auto"
+        }
+      ]
     },
     "transfer_workflow.py::TransferWorkflow.submit_for_review@179": {
       "key": "transfer_workflow.py::TransferWorkflow.submit_for_review@179",

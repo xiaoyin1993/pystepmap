@@ -24,7 +24,21 @@ import RunPanel from './components/RunPanel.vue'
 import TestCommandDialog from './components/TestCommandDialog.vue'
 import { whenText } from './format'
 import { initRuns } from './runstate'
-import { canvasGraph, currentProject, graphOf, init, reqMode, review, reviewLoading, search, tab } from './state'
+import {
+  canvasGraph,
+  currentProject,
+  graphOf,
+  init,
+  maximized,
+  reqMode,
+  review,
+  reviewLoading,
+  search,
+  setMaximized,
+  sideCollapsed,
+  tab,
+  toggleSide,
+} from './state'
 import {
   DEFAULT_WIDTHS,
   PANELS,
@@ -58,12 +72,27 @@ function resetPanel(name: PanelName) {
 }
 const commitWidths = () => saveWidths(storage, wanted.value)
 
+/** 两边的栏现在看不看得见：最大化时都不显示，否则看各自有没有收起 */
+const listShown = computed(() => !maximized.value && !sideCollapsed.value.list)
+const detailShown = computed(() => !maximized.value && !sideCollapsed.value.detail)
+
+/** 最大化画布时按 Esc 还原（弹窗、输入框里的 Esc 不算） */
+function onKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape' || !maximized.value || e.defaultPrevented) return
+  const t = e.target as HTMLElement | null
+  if (t?.closest('input, textarea, [contenteditable="true"], .n-modal, .n-dialog')) return
+  setMaximized(false)
+}
 onMounted(() => {
   window.addEventListener('resize', onWindowResize)
+  window.addEventListener('keydown', onKeydown)
   void init()
   initRuns()
 })
-onBeforeUnmount(() => window.removeEventListener('resize', onWindowResize))
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('keydown', onKeydown)
+})
 
 const stats = computed(() => {
   const p = canvasGraph.value
@@ -86,8 +115,8 @@ const setSearch = (v: string | null) => (search.value = v ?? '')
   <n-config-provider :theme="darkTheme" :theme-overrides="naiveOverrides" abstract>
     <n-message-provider placement="bottom">
       <n-dialog-provider>
-        <div class="app" :class="{ 'with-banner': banner }">
-          <header class="topbar">
+        <div class="app" :class="{ 'with-banner': banner, maximized }">
+          <header v-show="!maximized" class="topbar">
             <div class="brand">
               <span class="brand-mark" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
@@ -117,13 +146,40 @@ const setSearch = (v: string | null) => (search.value = v ?? '')
             <div class="top-stats">{{ stats }}</div>
           </header>
           <ReviewBanner />
-          <div class="workspace" :style="{ '--list-w': `${shown.list}px`, '--detail-w': `${shown.detail}px` }">
-            <LineList />
+          <div
+            class="workspace"
+            :class="{ 'no-list': !listShown, 'no-detail': !detailShown }"
+            :style="{ '--list-w': `${listShown ? shown.list : 0}px`, '--detail-w': `${detailShown ? shown.detail : 0}px` }"
+          >
+            <LineList v-show="listShown" />
             <FlowCanvas />
-            <RequirementPanel v-if="reqMode" />
-            <DetailPanel v-else-if="tab === 'design'" />
-            <RunPanel v-else />
+            <template v-if="detailShown">
+              <RequirementPanel v-if="reqMode" />
+              <DetailPanel v-else-if="tab === 'design'" />
+              <RunPanel v-else />
+            </template>
+            <template v-if="!maximized">
+              <button
+                class="side-toggle at-list"
+                :aria-expanded="listShown"
+                :title="listShown ? '收起左边的列表，把地方让给画布' : '展开左边的列表'"
+                :aria-label="listShown ? '收起左边的列表' : '展开左边的列表'"
+                @click="toggleSide('list')"
+              >
+                {{ listShown ? '‹' : '›' }}
+              </button>
+              <button
+                class="side-toggle at-detail"
+                :aria-expanded="detailShown"
+                :title="detailShown ? '收起右边的详情栏，把地方让给画布' : '展开右边的详情栏'"
+                :aria-label="detailShown ? '收起右边的详情栏' : '展开右边的详情栏'"
+                @click="toggleSide('detail')"
+              >
+                {{ detailShown ? '›' : '‹' }}
+              </button>
+            </template>
             <ResizeHandle
+              v-show="listShown"
               name="list"
               class="rh-at-list"
               :width="shown.list"
@@ -135,6 +191,7 @@ const setSearch = (v: string | null) => (search.value = v ?? '')
               @reset="resetPanel('list')"
             />
             <ResizeHandle
+              v-show="detailShown"
               name="detail"
               class="rh-at-detail"
               :width="shown.detail"

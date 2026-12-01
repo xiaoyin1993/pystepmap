@@ -19,6 +19,7 @@ import {
   drillChainOf,
   drillId,
   setOpen,
+  type CollapseOptions,
   type FunctionGraph,
   type GraphNode,
   type LineTask,
@@ -845,6 +846,14 @@ export function viewMarks(view: LineView | null, dv: FlowDiffView, graph: Projec
   // 折叠着的、看得见的折叠占位：里面每个节点（含更里层折叠里的）→ 占位
   const foldOf = new Map<string, string>()
   for (const f of view.folds) if (f.collapsed) for (const m of f.members) foldOf.set(m, f.id)
+  // 收起的栏：里面的节点不在画布上，变化记在栏上（数字角标、外圈画在它的摘要卡片上）
+  for (const l of view.lanes) {
+    if (l.expanded) continue
+    for (const m of l.members) foldOf.set(m, l.id)
+    const fn = cardFn.get(l.card)
+    const inside = fn ? l.keys.flatMap((k) => dv.nodeMarks.get(fn)?.get(k) ?? []) : []
+    if (inside.length) out.nodes.set(l.id, inside.every((m) => m === 'added') ? 'added' : 'changed')
+  }
   const cardIds = new Set(view.cards.map((c) => c.id))
   const nodeIds = new Set(view.nodes.map((n) => n.id))
   for (const stop of stops) {
@@ -876,11 +885,17 @@ export interface Reveal {
  * 收起来的分支），以及画布上的目标元素。删掉的那些定位到它原来前面的节点（stop.nodeId 已经是它）。任务不在这条线
  * 上时为 null。
  */
-export function revealStop(graph: ProjectGraph, lineSid: string, state: ViewState, stop: ChangeStop): Reveal | null {
+export function revealStop(
+  graph: ProjectGraph,
+  lineSid: string,
+  state: ViewState,
+  stop: ChangeStop,
+  options: Partial<CollapseOptions> = {},
+): Reveal | null {
   let s = state
   let v: LineView
   try {
-    v = buildLineView(graph, lineSid, s)
+    v = buildLineView(graph, lineSid, s, options)
   } catch {
     return null
   }
@@ -899,8 +914,14 @@ export function revealStop(graph: ProjectGraph, lineSid: string, state: ViewStat
   /** 一层层展开把它收起来的分支 */
   const reveal = (id: string): boolean => {
     for (let round = 0; round < 50; round++) {
-      v = buildLineView(graph, lineSid, s)
+      v = buildLineView(graph, lineSid, s, options)
       if (shown(id)) return true
+      // 在收起的栏里：先展开那一栏
+      const lane = v.lanes.find((x) => !x.expanded && x.members.includes(id))
+      if (lane) {
+        s = setOpen(s, 'stages', lane.id, true)
+        continue
+      }
       const f = v.folds.find((x) => x.collapsed && x.members.includes(id))
       if (!f) return false
       s = setOpen(s, 'folds', f.id, true)

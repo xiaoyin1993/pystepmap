@@ -5,6 +5,17 @@
   --panel: #15161a;
   --panel-line: #25272d;
   --canvas: #1a1b1f;
+  /* 分栏：栏的色带、栏头；选中的青色（任务 5 把画布整体换成这一套蓝灰色） */
+  --cv: #171b25;
+  --node: #222838;
+  --node-line: #353d52;
+  --lane: #1b202c;
+  --lane-line: #2a3142;
+  --lane-head-bg: #141821;
+  --surface-hover: #4a5470;
+  --surface-selected: #1d3340;
+  --focus: #22b8d6;
+  --focus-halo: rgba(34, 184, 214, 0.18);
   --surface: #25262c;
   --surface-line: #3a3c45;
   --text: #eceef2;
@@ -48,6 +59,58 @@ code {
   grid-template-columns: minmax(0, 1fr);
   height: 100vh;
   min-width: 1100px;
+}
+/* 最大化画布：顶栏、两边的栏都收起来，整个窗口给画布 */
+.app.maximized {
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+}
+.app.maximized.with-banner {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.workspace.no-list {
+  grid-template-columns: minmax(0, 1fr) var(--detail-w, 320px);
+}
+.workspace.no-detail {
+  grid-template-columns: var(--list-w, 264px) minmax(0, 1fr);
+}
+.workspace.no-list.no-detail {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* 两边的栏的收起 / 展开：骑在栏和画布的边界上、竖直居中的小把手；栏收起后贴在窗口边上 */
+.side-toggle {
+  all: unset;
+  box-sizing: border-box;
+  position: absolute;
+  top: 50%;
+  z-index: 6;
+  width: 14px;
+  height: 44px;
+  margin-top: -22px;
+  display: grid;
+  place-items: center;
+  background: var(--panel);
+  border: 1px solid var(--panel-line);
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.side-toggle:hover,
+.side-toggle:focus-visible {
+  color: var(--text);
+  border-color: var(--task-soft);
+  background: var(--surface);
+}
+.side-toggle.at-list {
+  left: var(--list-w, 264px);
+  border-left: 0;
+  border-radius: 0 7px 7px 0;
+}
+.side-toggle.at-detail {
+  right: var(--detail-w, 320px);
+  border-right: 0;
+  border-radius: 7px 0 0 7px;
 }
 /* 看变更记录时顶栏下面多一行横幅（ReviewBanner.vue） */
 .app.with-banner {
@@ -791,29 +854,42 @@ code {
 .legend .lg-ends li {
   gap: 0;
 }
+/* 图例里的节点样例：和画布上一样，卡片都是一个底色，类型看右上角的圆点 */
 .lg-node {
+  --tc: var(--task);
+  position: relative;
   width: 26px;
   height: 14px;
-  border-radius: 4px;
-  background: var(--surface);
-  border: 1px solid #50535f;
+  border-radius: 5px;
+  background: var(--node);
+  border: 1px solid var(--node-line);
   flex: none;
 }
+.lg-node::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--tc);
+}
 .lg-node.cond {
-  background: #2b251b;
-  border-color: #b07a2a;
+  --tc: var(--decision);
 }
 .lg-node.loop {
-  background: #1c2827;
-  border-color: #23867a;
+  --tc: var(--loop);
 }
 .lg-node.catch {
-  background: #2a1a26;
-  border-color: #a03a78;
+  --tc: var(--catch);
 }
 .lg-node.fold {
   background: transparent;
   border: 1px dashed #8b8e9a;
+}
+.lg-node.fold::after {
+  display: none;
 }
 .lg-line {
   width: 40px;

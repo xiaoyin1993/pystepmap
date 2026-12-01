@@ -16,7 +16,7 @@ import { Background } from '@vue-flow/background'
 import { MiniMap } from '@vue-flow/minimap'
 import { Controls } from '@vue-flow/controls'
 import { NButton, NTooltip } from 'naive-ui'
-import { METRICS, nodeSize, type EdgeView, type FoldView, type LineView, type Positioned } from '../graph'
+import { METRICS, nodeSize, stageCardId, type EdgeView, type FoldView, type LineView, type Positioned } from '../graph'
 import {
   canvasCommand,
   canvasMoving,
@@ -26,17 +26,21 @@ import {
   displayBySid,
   expandAll,
   fitCanvas,
+  laneMode,
   layout,
   layoutReason,
   layoutTick,
   marks,
+  maximized,
   openReqLine,
   reqMarks,
   reqMode,
   resetDefault,
+  setLaneMode,
   review,
   tab,
   takeAnchor,
+  toggleMaximized,
   view,
   type Anchor,
 } from '../state'
@@ -56,11 +60,13 @@ import CondNode from './nodes/CondNode.vue'
 import EndNode from './nodes/EndNode.vue'
 import FoldNode from './nodes/FoldNode.vue'
 import GotoNode from './nodes/GotoNode.vue'
+import LaneNode from './nodes/LaneNode.vue'
+import StageCardNode from './nodes/StageCardNode.vue'
 import LoopNode from './nodes/LoopNode.vue'
 import StartNode from './nodes/StartNode.vue'
 import StepNode from './nodes/StepNode.vue'
 import TaskCardNode from './nodes/TaskCardNode.vue'
-import type { CardData, EdgeData, FoldData, LeafData } from './nodes/types'
+import type { CardData, EdgeData, FoldData, LaneData, LeafData } from './nodes/types'
 
 const FLOW_ID = 'pystepmap-canvas'
 const vf = useVueFlow(FLOW_ID)
@@ -77,6 +83,8 @@ const nodeTypes = {
   'fm-fold': markRaw(FoldNode),
   'fm-card': markRaw(TaskCardNode),
   'fm-goto': markRaw(GotoNode),
+  'fm-lane': markRaw(LaneNode),
+  'fm-stage': markRaw(StageCardNode),
 } as unknown as NodeTypesObject // 节点组件只声明自己用到的 data 属性
 const edgeTypes = { fm: markRaw(PolyEdge) } as unknown as EdgeTypesObject
 
@@ -94,7 +102,10 @@ const metricVars = {
   '--n-sub-lh': `${M.node.subLine}px`,
   '--n-padx': `${M.node.padX}px`,
   '--n-pady': `${M.node.padY}px`,
-  '--n-icon': `${M.node.icon}px`,
+  '--n-dot': `${M.node.dot}px`,
+  '--n-pill': `${M.node.pillRow}px`,
+  '--n-pill-font': `${M.node.pillFont}px`,
+  '--n-pill-padx': `${M.node.pillPadX}px`,
   '--p-font': `${M.pill.font}px`,
   '--p-padx': `${M.pill.padX}px`,
   '--p-icon': `${M.pill.icon}px`,
@@ -115,6 +126,16 @@ const metricVars = {
   '--c-padx': `${M.card.padX}px`,
   '--c-pady': `${M.card.padY}px`,
   '--l-font': `${M.label.font}px`,
+  '--lane-pad': `${M.lane.pad}px`,
+  '--lane-head': `${M.lane.head}px`,
+  '--lane-font': `${M.lane.headFont}px`,
+  '--s-title': `${M.stage.titleFont}px`,
+  '--s-title-lh': `${M.stage.titleLine}px`,
+  '--s-sub': `${M.stage.subFont}px`,
+  '--s-sub-lh': `${M.stage.subLine}px`,
+  '--s-pill': `${M.stage.pillRow}px`,
+  '--s-padx': `${M.stage.padX}px`,
+  '--s-padt': `${M.stage.padTop}px`,
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -157,6 +178,17 @@ function toFlow(v: LineView, p: Positioned): { nodes: Node[]; edges: Edge[] } {
       zIndex: c.kind === 'drill' ? Z_CARD + c.depth : Z_CARD,
       data,
     })
+  }
+  // 栏：色带垫在任务卡片上面、钻入卡片和节点下面（和任务卡片同一层，排在它后面）；收起的栏另有一张摘要卡片
+  for (const l of v.lanes) {
+    const b = p.boxes[l.id]
+    if (!b) continue
+    const data: LaneData = { lane: l, width: b.width, height: b.height }
+    out.push({ ...common, id: l.id, type: 'fm-lane', class: 'fm-lane-node', position: { x: b.x, y: b.y }, zIndex: Z_CARD, data })
+    const s = p.boxes[stageCardId(l.id)]
+    if (!s) continue
+    const sd: LaneData = { lane: l, width: s.width, height: s.height }
+    out.push({ ...common, id: s.id, type: 'fm-stage', position: { x: s.x, y: s.y }, zIndex: Z_LEAF, data: sd })
   }
   for (const n of v.nodes) {
     const b = p.boxes[n.id]
@@ -355,6 +387,8 @@ const onMoveEnd = () => (canvasMoving.value = false)
 function miniColor(n: Node): string {
   const t = n.type ?? ''
   if (t === 'fm-card') return 'rgba(76,125,255,0.10)'
+  if (t === 'fm-lane') return 'rgba(142,171,255,0.07)'
+  if (t === 'fm-stage') return '#b9bdc8'
   if (t === 'fm-goto') return 'transparent'
   if (t === 'fm-cond') return C.decision
   if (t === 'fm-loop') return C.loop
@@ -375,6 +409,8 @@ function miniStroke(n: Node): string {
     return status === 'added' ? DIFF_COLOR.added : status === 'changed' ? DIFF_COLOR.changed : C.task
   }
   if (n.type === 'fm-goto') return C.task
+  if (n.type === 'fm-lane') return 'transparent'
+  if (n.type === 'fm-stage') return m.counts.get((n.data as LaneData).lane.id) ? DIFF_COLOR.changed : 'transparent'
   if (n.type === 'fm-fold') return m.counts.get(n.id) ? DIFF_COLOR.changed : 'transparent'
   const mark = m.nodes.get(n.id)
   return mark ? DIFF_COLOR[mark] : 'transparent'
@@ -384,6 +420,8 @@ function miniRunStroke(n: Node): string {
   const r = canvasRunMarks.value
   if (r.stops.has(n.id)) return C.failed
   if (n.type === 'fm-card' || n.type === 'fm-goto') return C.task
+  if (n.type === 'fm-lane') return 'transparent'
+  if (n.type === 'fm-stage') return r.inside.has((n.data as LaneData).lane.id) ? C.task : 'transparent'
   if (n.type === 'fm-fold') return r.inside.has(n.id) ? C.task : 'transparent'
   return r.nodes.has(n.id) ? C.task : 'transparent'
 }
@@ -391,6 +429,7 @@ function miniRunStroke(n: Node): string {
 function miniReqStroke(n: Node): string {
   const r = reqMarks.value
   if (n.type === 'fm-card' || n.type === 'fm-goto') return C.task
+  if (n.type === 'fm-lane' || n.type === 'fm-stage') return 'transparent'
   if (n.type === 'fm-fold') return r.counts.get(n.id) ? C.failed : 'transparent'
   const m = r.nodes.get(n.id)
   return m ? (m.kinds[0] === 'missing' ? C.failed : C.decision) : 'transparent'
@@ -462,6 +501,15 @@ const setTab = (t: 'design' | 'run') => (tab.value = t)
           </div>
           <!-- 工具栏放在标题区里，不盖画布 -->
           <div class="toolbar" role="toolbar" aria-label="画布">
+            <n-tooltip v-if="!reqMode" :delay="400">
+              <template #trigger>
+                <div class="tabs lane-switch" role="group" aria-label="排法">
+                  <button class="tab" :class="laneMode ? 'on' : 'off-idle'" :aria-pressed="laneMode" @click="setLaneMode(true)">分栏</button>
+                  <button class="tab" :class="!laneMode ? 'on' : 'off-idle'" :aria-pressed="!laneMode" @click="setLaneMode(false)">纵向</button>
+                </div>
+              </template>
+              分栏：一栏一个大步骤，点开看里面的小步骤；纵向：所有节点自上而下排
+            </n-tooltip>
             <n-button size="small" secondary :disabled="!view" @click="expandAll">
               <template #icon><Icon name="expand" /></template>全部展开
             </n-button>
@@ -471,6 +519,14 @@ const setTab = (t: 'design' | 'run') => (tab.value = t)
             <n-button size="small" secondary :disabled="!view" @click="fitCanvas">
               <template #icon><Icon name="fit" /></template>适应屏幕
             </n-button>
+            <n-tooltip :delay="400">
+              <template #trigger>
+                <n-button size="small" :type="maximized ? 'primary' : 'default'" secondary :aria-pressed="maximized" @click="toggleMaximized">
+                  <template #icon><Icon name="expand" /></template>{{ maximized ? '还原' : '最大化' }}
+                </n-button>
+              </template>
+              {{ maximized ? '还原：把顶栏、列表和详情栏放回来（Esc）' : '最大化：整个窗口只留画布，看流程的全貌（Esc 还原）' }}
+            </n-tooltip>
             <span class="zoom-read" :class="{ map: mapMode }">
               {{ zoomPct }}%<template v-if="mapMode"> · 只看结构</template>
             </span>
@@ -513,7 +569,7 @@ const setTab = (t: 'design' | 'run') => (tab.value = t)
         @move-start="onMoveStart"
         @move-end="onMoveEnd"
       >
-        <Background :gap="22" :size="1.2" :pattern-color="C.dot" :bg-color="C.canvas" />
+        <Background :gap="22" :size="1.2" :pattern-color="C.cvDot" :bg-color="C.cv" />
         <MiniMap
           pannable
           zoomable

@@ -6,7 +6,7 @@
 
 import type { LiveProgress, RunInfo, RunPathsJson, TestRow, UncoveredJson } from './api'
 import { drillTargets, type ChangeStop } from './diffview'
-import { buildLineView, drillChainOf, drillSteps, setOpen } from './graph'
+import { buildLineView, drillChainOf, drillSteps, setOpen, type CollapseOptions } from './graph'
 import type { CardView, EdgeView, FlowLine, FunctionGraph, LineTask, LineView, Point, ProjectGraph, ViewState } from './graph'
 import { entryFunctions, locateTestRun } from './runplace'
 
@@ -570,6 +570,12 @@ function elementsFor(
       out.push({ id: vid, self: true })
       continue
     }
+    // 在收起的栏里：标在栏上（画在它的摘要卡片上）
+    const lane = view.lanes.find((l) => l.card === c.id && !l.expanded && l.keys.includes(nodeId))
+    if (lane) {
+      out.push({ id: lane.id, self: false })
+      continue
+    }
     const fold = view.folds.find((f) => f.card === c.id && f.collapsed && f.keys.includes(nodeId))
     if (fold) {
       out.push({ id: fold.id, self: false })
@@ -708,6 +714,11 @@ export function runMarks(
       const walked = fn ? o.nodes.get(fn) : undefined
       if (f.collapsed && walked && f.keys.some((k) => walked.has(k))) out.inside.add(f.id)
     }
+    for (const l of view.lanes) {
+      const fn = cardFn.get(l.card)
+      const walked = fn ? o.nodes.get(fn) : undefined
+      if (!l.expanded && walked && l.keys.some((k) => walked.has(k))) out.inside.add(l.id)
+    }
     // 同一张卡片里同一对图内节点的几条画布连线
     const pairOf = (k: string) => k.split('|').slice(0, 2).join('|')
     const byPair = new Map<string, EdgeView[]>()
@@ -800,6 +811,11 @@ export function liveRunMarks(view: LineView | null, graph: ProjectGraph | null, 
     const fn = cardFn.get(f.card)
     const walked = fn ? ids.get(fn) : undefined
     if (f.collapsed && walked && f.keys.some((k) => walked.has(k))) out.inside.add(f.id)
+  }
+  for (const l of view.lanes) {
+    const fn = cardFn.get(l.card)
+    const walked = fn ? ids.get(fn) : undefined
+    if (!l.expanded && walked && l.keys.some((k) => walked.has(k))) out.inside.add(l.id)
   }
   return out
 }
@@ -970,6 +986,7 @@ export function revealWalkedState(
   lineSid: string,
   overlay: RunOverlay,
   base: ViewState,
+  options: Partial<CollapseOptions> = {},
 ): { state: ViewState; opened: number; more: boolean } {
   const leads = leadsToRun(graph, overlay.functionsRun)
   /** 函数 fn 里的节点 key 调用的函数里，有没有通向执行过的函数的 */
@@ -982,12 +999,22 @@ export function revealWalkedState(
   let drilled = 0
   let more = false
   for (let round = 0; round < 60; round++) {
-    const view = buildLineView(graph, lineSid, state)
+    const view = buildLineView(graph, lineSid, state, options)
     const cardFn = new Map(view.cards.map((c) => [c.id, c.fn]))
     let next = state
     for (const c of view.cards) {
       if (c.kind === 'task' && c.fn && leads.has(c.fn) && c.expandable && !c.expanded && !c.goto) {
         next = setOpen(next, 'cards', c.id, true)
+        opened++
+      }
+    }
+    // 收起的栏：里面有走过的节点、或者调用了通向执行过的函数的步骤
+    for (const l of view.lanes) {
+      const fn = cardFn.get(l.card)
+      if (l.expanded || !fn) continue
+      const walked = overlay.nodes.get(fn)
+      if (l.keys.some((k) => walked?.has(k) || callsInto(fn, k))) {
+        next = setOpen(next, 'stages', l.id, true)
         opened++
       }
     }

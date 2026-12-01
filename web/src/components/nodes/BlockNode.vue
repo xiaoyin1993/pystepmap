@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 步骤、判断、循环、捕获共用的节点：左边类型图标，标题（最多两行），副标题（函数名 / 条件原文）和小标记。
+// 步骤、判断、循环、捕获共用的节点卡片：右上角类型色的圆点，标题（最多两行），副标题（函数名 / 条件原文），最下面一行
+// 是类型胶囊（步骤、判断、循环、捕获异常）、小标记和钻入按钮（能钻入时）。
 // 尺寸照 nodeSize：宽高由画布给，字号、行高、内边距取 METRICS（画布根元素上的 CSS 变量）。
 // 和对比基准比新增 / 改动的节点：描边加右上角的"新增""改动"角标；能钻入的被调函数里有变化时，右下角写几处
 // （state.ts 的 marks，改了不重新排版）。
@@ -8,19 +9,20 @@
 // 需求的设计图：和实现对不上的节点虚线框，上方写"还没有实现""分类不一样""走向不一致"（state.ts 的 reqMarks）。
 import { computed } from 'vue'
 import { NDropdown, NTooltip, type DropdownDividerOption, type DropdownOption } from 'naive-ui'
-import { nodeChips } from '../../graph'
+import { nodeChips, nodeKindText } from '../../graph'
 import { closeFold, drill, foldById, hoverFold, marks, reqMarks, select, selection } from '../../state'
 import { canvasRunMarks } from '../../runstate'
 import { runNodeClasses, uncoveredCountText } from '../../runview'
-import Icon, { type IconName } from '../Icon.vue'
+import Icon from '../Icon.vue'
 import type { LeafData } from './types'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ data: LeafData; icon: IconName }>()
+// icon：以前画在左边的类型图标，现在类型由圆点和胶囊表示（调用方照旧传，这里不用）
+const props = defineProps<{ data: LeafData; icon?: string }>()
 
 const n = computed(() => props.data.node)
 const chips = computed(() => nodeChips(n.value))
-const hasSub = computed(() => n.value.subtitle !== '' || chips.value.length > 0)
+const kind = computed(() => nodeKindText(n.value))
 const isSelected = computed(() => selection.value?.id === n.value.id)
 const inHoverFold = computed(
   () => hoverFold.value !== null && (foldById.value.get(hoverFold.value)?.members.includes(n.value.id) ?? false),
@@ -73,38 +75,31 @@ const req = computed(() => reqMarks.value.nodes.get(n.value.id) ?? null)
     @click="select('node', n.id)"
     @keydown.enter.self="select('node', n.id)"
   >
-    <span class="ico" :data-tip-skip="n.drills.length ? '' : undefined">
-      <template v-if="n.drills.length === 1">
-        <n-tooltip :delay="300">
-          <template #trigger>
-            <button class="ico-btn" :aria-label="`钻入 ${n.drills[0].name}`" @click.stop="onDrill(n.drills[0].id)">
-              <Icon name="drill" :size="14" />
-            </button>
-          </template>
-          钻入 {{ n.drills[0].name }}：在这里展开它的流程
-        </n-tooltip>
-      </template>
-      <n-dropdown
-        v-else-if="n.drills.length > 1"
-        trigger="click"
-        :options="drillOptions"
-        size="small"
-        @select="onDrill"
-      >
-        <button class="ico-btn" aria-label="钻入被调用的函数" @click.stop>
-          <Icon name="drill" :size="14" />
-        </button>
-      </n-dropdown>
-      <Icon v-else :name="icon" :size="14" />
-    </span>
-    <div class="txt">
-      <div class="title" data-clip="title" :style="{ WebkitLineClamp: data.titleLines }">{{ n.title }}</div>
-      <div v-if="hasSub" class="sub">
-        <span class="code" data-clip="sub">{{ n.subtitle }}</span>
-        <span v-if="chips.length" class="chips">
-          <span v-for="c in chips" :key="c" class="chip" :class="CHIP_CLASS[c]">{{ c }}</span>
-        </span>
-      </div>
+    <span class="dot" />
+    <div class="title" data-clip="title" :style="{ WebkitLineClamp: data.titleLines }">{{ n.title }}</div>
+    <div v-if="n.subtitle !== ''" class="sub"><span class="code" data-clip="sub">{{ n.subtitle }}</span></div>
+    <div class="row">
+      <span class="pill">{{ kind }}</span>
+      <span v-if="chips.length" class="chips">
+        <span v-for="c in chips" :key="c" class="chip" :class="CHIP_CLASS[c]">{{ c }}</span>
+      </span>
+      <span v-if="n.drills.length" class="drill" data-tip-skip>
+        <template v-if="n.drills.length === 1">
+          <n-tooltip :delay="300">
+            <template #trigger>
+              <button class="ico-btn" :aria-label="`钻入 ${n.drills[0].name}`" @click.stop="onDrill(n.drills[0].id)">
+                <Icon name="drill" :size="14" />
+              </button>
+            </template>
+            钻入 {{ n.drills[0].name }}：在这里展开它的流程
+          </n-tooltip>
+        </template>
+        <n-dropdown v-else trigger="click" :options="drillOptions" size="small" @select="onDrill">
+          <button class="ico-btn" aria-label="钻入被调用的函数" @click.stop>
+            <Icon name="drill" :size="14" />
+          </button>
+        </n-dropdown>
+      </span>
     </div>
     <n-tooltip v-if="fe" :delay="200">
       <template #trigger>
