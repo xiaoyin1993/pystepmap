@@ -537,8 +537,21 @@ export type ProgressFn = (received: number, total: number | null) => void
 
 // 需求（GET /requirements，server/src/pystepmap_server/requirements_view.py 的形状，字段名原样）
 
-/** 对照出来的一处差异：少了 / 多了 / 结局分类不一样 / 走向不一致 / 功能线找不到；不认识的（新版后端）为 other */
-export type ReqDiffKind = 'missing' | 'extra' | 'kind' | 'order' | 'no_line' | 'other'
+/**
+ * 对照出来的一处差异：少了 / 多了 / 结局分类不一样 / 走向不一致 / 功能线找不到 / 删除块的功能线还在（not_deleted）；
+ * 已归档的设计和后来那一版比：后来去掉了 / 后来加了 / 结局后来改了分类（later_*）；不认识的（新版后端）为 other
+ */
+export type ReqDiffKind =
+  | 'missing'
+  | 'extra'
+  | 'kind'
+  | 'order'
+  | 'no_line'
+  | 'not_deleted'
+  | 'later_removed'
+  | 'later_added'
+  | 'later_kind'
+  | 'other'
 
 export interface ReqDifference {
   kind: ReqDiffKind
@@ -575,6 +588,29 @@ export interface ReqComparison {
   outcomes: ReqOutcome[]
 }
 
+/** 一条功能线在某个变更里的一版 */
+export interface ReqVersion {
+  /** 编号前缀：archive/<目录名> 或 specs/<能力> */
+  change: string
+  /** 文字里的写法：rework-service-keys（2026-12-10） */
+  label: string
+  kind: 'changed' | 'deleted'
+  /** 点过去看的那条需求的编号；没有时 null */
+  id: string | null
+  file: string
+}
+
+export interface ReqLater {
+  /** 之后第一个动过这条线的 */
+  next: ReqVersion
+  /** 这条线最后一版（和 next 不同、说得准时） */
+  latest: ReqVersion | null
+  /** 一句话：后来在 X 里改过 / 删掉了 */
+  text: string
+  differences: ReqDifference[]
+  notes: string[]
+}
+
 export interface Requirement {
   id: string
   title: string
@@ -592,6 +628,14 @@ export interface Requirement {
   errors: string[]
   /** OpenSpec 已归档的变更里的（当时的设计）；旧版后端没有这一项 */
   archived?: boolean
+  /** OpenSpec 的删除块：这个变更删掉这条功能线（没有设计图，对照反过来）；旧版后端为 false */
+  deletes: boolean
+  /** 已归档、后来的变更又动过这条线：是哪个变更、两版差在哪（这时 comparison 为 null）；没有、旧版后端为 null */
+  later: ReqLater | null
+  /** 已归档：同一天归档、分不清先后、也写了这条线的变更 */
+  unordered: string[]
+  /** 已归档的最新一版：进行中的变更里也写了这条线的变更名 */
+  also_changing: string[]
   /** 它在设计图里的功能线 id（= 函数 key）；读不懂时为 null */
   design_line: string | null
   comparison: ReqComparison | null
@@ -1051,7 +1095,47 @@ function parseTestCommand(v: unknown): TestCommand {
 
 // 需求
 
-const REQ_DIFF_KINDS: readonly ReqDiffKind[] = ['missing', 'extra', 'kind', 'order', 'no_line']
+const REQ_DIFF_KINDS: readonly ReqDiffKind[] = [
+  'missing',
+  'extra',
+  'kind',
+  'order',
+  'no_line',
+  'not_deleted',
+  'later_removed',
+  'later_added',
+  'later_kind',
+]
+
+function parseReqDifference(x: unknown): ReqDifference {
+  const d = obj(x)
+  const kind = REQ_DIFF_KINDS.includes(d.kind as ReqDiffKind) ? (d.kind as ReqDiffKind) : 'other'
+  return { kind, text: str(d.text), type: str(d.type), title: str(d.title), node: str(d.node), design_nodes: strs(d.design_nodes) }
+}
+
+function parseReqVersion(v: unknown): ReqVersion | null {
+  if (!isObject(v)) return null
+  return {
+    change: str(v.change),
+    label: str(v.label, str(v.change)),
+    kind: v.kind === 'deleted' ? 'deleted' : 'changed',
+    id: typeof v.id === 'string' && v.id ? v.id : null,
+    file: str(v.file),
+  }
+}
+
+function parseReqLater(v: unknown): ReqLater | null {
+  if (!isObject(v)) return null
+  const next = parseReqVersion(v.next)
+  if (!next) return null
+  return {
+    next,
+    latest: parseReqVersion(v.latest),
+    text: str(v.text),
+    differences: arr(v.differences).map(parseReqDifference),
+    notes: strs(v.notes),
+  }
+}
 const REQ_COVERAGE: readonly ReqCoverage[] = ['covered', 'uncovered', 'uncertain', 'added', 'missing', 'unknown']
 
 function parseReqComparison(v: unknown): ReqComparison | null {
@@ -1060,11 +1144,7 @@ function parseReqComparison(v: unknown): ReqComparison | null {
     line_sid: str(v.line_sid),
     line_title: str(v.line_title),
     matches: v.matches === true,
-    differences: arr(v.differences).map((x): ReqDifference => {
-      const d = obj(x)
-      const kind = REQ_DIFF_KINDS.includes(d.kind as ReqDiffKind) ? (d.kind as ReqDiffKind) : 'other'
-      return { kind, text: str(d.text), type: str(d.type), title: str(d.title), node: str(d.node), design_nodes: strs(d.design_nodes) }
-    }),
+    differences: arr(v.differences).map(parseReqDifference),
     notes: strs(v.notes),
     outcomes: arr(v.outcomes).map((x): ReqOutcome => {
       const o = obj(x)
@@ -1089,6 +1169,10 @@ function parseRequirement(v: unknown): Requirement {
     text: str(r.text),
     errors: strs(r.errors),
     archived: r.archived === true,
+    deletes: r.deletes === true,
+    later: parseReqLater(r.later),
+    unordered: strs(r.unordered),
+    also_changing: strs(r.also_changing),
     design_line: typeof r.design_line === 'string' && r.design_line ? r.design_line : null,
     comparison,
     reachable_status: str(r.reachable_status, status),

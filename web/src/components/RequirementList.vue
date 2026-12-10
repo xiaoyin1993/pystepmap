@@ -93,7 +93,7 @@ watch(
         :aria-expanded="!isFolded(FOLD_ARCHIVED)"
         :disabled="searching"
         :title="
-          'OpenSpec 已归档的变更（openspec/changes/archive/）里的流程：当时的设计，和现在的代码不一致不算问题' +
+          'OpenSpec 已归档的变更（openspec/changes/archive/）里的流程：被后来的变更改过、删掉的只说是哪个变更；每条线最新的一版和现在的代码对照' +
           (tipOf(FOLD_ARCHIVED) ? `。点一下${tipOf(FOLD_ARCHIVED)}` : '')
         "
         @click="toggle(FOLD_ARCHIVED)"

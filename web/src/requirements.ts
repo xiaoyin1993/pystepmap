@@ -3,7 +3,7 @@
 // 定位到设计图或实现图上的一个节点。都是纯函数（requirements.test.ts），状态和动作在 state.ts。
 // 需求只读：界面上不改需求文件。
 
-import type { ReqComparison, ReqCoverage, ReqDifference, ReqDiffKind, Requirement } from './api'
+import type { ReqComparison, ReqCoverage, ReqDifference, ReqDiffKind, Requirement, ReqVersion } from './api'
 import type { ChangeStop } from './diffview'
 import type { LineView, ProjectGraph } from './graph'
 
@@ -27,11 +27,36 @@ export function reachableNote(r: Requirement): string | null {
 // ---------------------------------------------------------------------------------------------------------------
 // 列表
 
-/** 列表上标题旁的小标记：读不懂（红）、找不到功能线 / 有几处不一致（琥珀）；对得上时没有 */
+/**
+ * 列表上标题旁的小标记：读不懂（红）、找不到功能线 / 有几处不一致 / 代码里没有了 / 删除块的线还在（琥珀）、已归档的
+ * 后来被别的变更改过、删掉了（灰）；对得上时没有
+ */
 export interface ReqListMark {
   text: string
-  tone: 'bad' | 'warn'
+  tone: 'bad' | 'warn' | 'muted'
   tip: string
+}
+
+/** 已归档的最新一版和代码对不上时的说法（和 core 的 requirements.py 逐字一样）：不替人下结论 */
+export const ARCHIVED_DRIFT = '最后一次设计之后代码又变了：可能是代码要改，也可能是后来的变更改了标题、没有重画设计'
+export const ARCHIVED_GONE = '现在的代码里没有这条功能线了，归档里查不到是哪个变更删的或改了名'
+
+/** 后来那一版（ReqVersion.id）在需求列表里是哪一条；没有编号、找不到时 null */
+export function laterTarget(reqs: Requirement[], v: ReqVersion | null): Requirement | null {
+  return v?.id ? findReq(reqs, v.id) : null
+}
+
+/** 设计图整张变灰、不标节点：已归档、后来被删掉了；或者已归档的最新一版在代码里找不到功能线 */
+export function reqDimmed(r: Requirement | null): boolean {
+  if (!r) return false
+  return r.later?.next.kind === 'deleted' || (r.archived === true && !r.later && !!noLineOf(r.comparison))
+}
+
+/** 画布上代替设计图的提示：删除块（没有设计图，先判断它）、读不懂（设计图里没有这条需求）；别的 null */
+export function reqCanvasNote(r: Requirement | null, graph: ProjectGraph | null): 'deletes' | 'unreadable' | null {
+  if (!r) return null
+  if (r.deletes) return 'deletes'
+  return designLineSid(graph, r) ? null : 'unreadable'
 }
 
 /**
@@ -79,11 +104,15 @@ const changeOf = (r: Requirement): string => r.id.replace(/#\d+$/, '')
 const noLineOf = (c: ReqComparison | null): ReqDifference | undefined => c?.differences.find((d) => d.kind === 'no_line')
 
 export function listMark(r: Requirement): ReqListMark | null {
-  if (r.errors.length || !r.comparison) {
+  if (r.errors.length || (!r.comparison && !r.later)) {
     return { text: '读不懂', tone: 'bad', tip: r.errors.length ? `需求文件读不懂：${r.errors.join('；')}` : '需求文件读不懂，没有和实现对照' }
   }
-  const c = r.comparison
+  // 后来被别的变更改过 / 删掉了：短标记，是哪个变更写在提示里（列表窄，变更名又长，写在标记上会把标题挤没）
+  if (r.later) return { text: r.later.next.kind === 'deleted' ? '后来删了' : '后来改过', tone: 'muted', tip: r.later.text }
+  const c = r.comparison!
+  if (r.deletes) return c.matches ? null : { text: '代码里还在', tone: 'warn', tip: c.differences.map((d) => d.text).join('；') }
   const noLine = noLineOf(c)
+  if (noLine && r.archived) return { text: '代码里没有了', tone: 'warn', tip: ARCHIVED_GONE }
   if (noLine) return { text: '找不到功能线', tone: 'warn', tip: noLine.text }
   if (c.differences.length) return { text: `${c.differences.length} 处不一致`, tone: 'warn', tip: `设计的流程和实现有 ${c.differences.length} 处不一致` }
   return null
@@ -275,10 +304,19 @@ export function designOutcomeSid(graph: ProjectGraph | null, r: Requirement | nu
 // ---------------------------------------------------------------------------------------------------------------
 // 设计图上的标记
 
-/** 画在设计图节点上的三种：少了（红）、结局分类不一样、走向不一致（琥珀） */
-export type ReqMarkKind = 'missing' | 'kind' | 'order'
-const MARK_ORDER: ReqMarkKind[] = ['missing', 'kind', 'order']
-export const REQ_MARK_LABEL: Record<ReqMarkKind, string> = { missing: '还没有实现', kind: '分类不一样', order: '走向不一致' }
+/**
+ * 画在设计图节点上的：少了（红）、结局分类不一样、走向不一致（琥珀）；已归档、后来改过的：这个节点后来去掉了、
+ * 这个结局后来改了分类（灰）
+ */
+export type ReqMarkKind = 'missing' | 'kind' | 'order' | 'later_removed' | 'later_kind'
+const MARK_ORDER: ReqMarkKind[] = ['missing', 'kind', 'order', 'later_removed', 'later_kind']
+export const REQ_MARK_LABEL: Record<ReqMarkKind, string> = {
+  missing: '还没有实现',
+  kind: '分类不一样',
+  order: '走向不一致',
+  later_removed: '后来去掉了',
+  later_kind: '后来改了分类',
+}
 
 export interface ReqNodeMark {
   /** 按 少了、分类、走向 排好；第一个决定颜色 */
@@ -294,11 +332,13 @@ export interface ReqViewMarks {
   nodes: Map<string, ReqNodeMark>
   /** 折叠着的分支（占位 id）→ 里面有几个标了的节点 */
   counts: Map<string, number>
+  /** 标的是后来的变化（这一版被后来的变更改过）：数字用灰色，不说和实现对不上 */
+  later: boolean
 }
 
-export const emptyReqMarks = (): ReqViewMarks => ({ nodes: new Map(), counts: new Map() })
+export const emptyReqMarks = (): ReqViewMarks => ({ nodes: new Map(), counts: new Map(), later: false })
 
-const isMarkKind = (k: ReqDiffKind): k is ReqMarkKind => k === 'missing' || k === 'kind' || k === 'order'
+const isMarkKind = (k: ReqDiffKind): k is ReqMarkKind => (MARK_ORDER as string[]).includes(k)
 
 /**
  * 设计图的视图上要标出来的节点：每处 少了 / 分类 / 走向 的差异按 design_nodes 落到设计图的节点上（走向、分类落在那
@@ -307,11 +347,13 @@ const isMarkKind = (k: ReqDiffKind): k is ReqMarkKind => k === 'missing' || k ==
  */
 export function reqViewMarks(view: LineView | null, r: Requirement | null): ReqViewMarks {
   const out = emptyReqMarks()
-  const cmp = r?.comparison
   const root = view?.cards[0]
-  if (!view || !root || !cmp || cmp.matches) return out
+  if (!view || !root || !r || reqDimmed(r)) return out
+  // 后来改过的：只标后来去掉的、改了分类的（后来加的不在这一版的图上）；不然是和实现对不上的
+  out.later = !!r.later
+  const diffs = r.later ? r.later.differences : r.comparison && !r.comparison.matches ? r.comparison.differences : []
   const bySid = new Map<string, ReqNodeMark>()
-  for (const d of cmp.differences) {
+  for (const d of diffs) {
     if (!isMarkKind(d.kind)) continue
     for (const sid of d.design_nodes) {
       let m = bySid.get(sid)
@@ -340,18 +382,41 @@ export function reqViewMarks(view: LineView | null, r: Requirement | null): ReqV
 // 右栏
 
 export interface ReqVerdict {
-  tone: 'ok' | 'warn' | 'bad'
+  tone: 'ok' | 'warn' | 'bad' | 'muted'
   text: string
 }
 
-/** 一句结论：对得上（绿）、有几处不一致 / 功能线找不到（琥珀）、读不懂（红） */
+/** 结论是不是要人看的问题（琥珀、红）；对得上（绿）、后来改过 / 删掉了（灰）不是 */
+export const verdictIsProblem = (v: ReqVerdict): boolean => v.tone === 'warn' || v.tone === 'bad'
+
+/**
+ * 画布标题上，需求的功能线不在图上时跟在后面的说明：删除块是删干净了；已归档的最新一版是现在的代码里没有了（不说"还没
+ * 有"——它实现过）；别的是还没实现到图上。
+ */
+export function reqLineAbsentNote(r: Requirement): string {
+  if (r.deletes) return '（代码里已经没有了）'
+  return r.archived ? '（现在的代码里没有了）' : '（图上还没有）'
+}
+
+/**
+ * 一句结论：对得上（绿）、有几处不一致 / 功能线找不到（琥珀）、读不懂（红）；已归档、后来被别的变更改过 / 删掉了（灰，
+ * 那一句）；已归档的最新一版对不上时说可能是设计过时了；删除块：删干净了（绿）/ 还在（琥珀）
+ */
 export function reqVerdict(r: Requirement): ReqVerdict {
   const c = r.comparison
-  if (r.errors.length || !c) return { tone: 'bad', text: '需求文件读不懂，没有和实现对照' }
+  if (r.errors.length || (!c && !r.later)) return { tone: 'bad', text: '需求文件读不懂，没有和实现对照' }
+  if (r.later) return { tone: 'muted', text: r.later.text }
+  if (!c) return { tone: 'bad', text: '需求文件读不懂，没有和实现对照' }
+  if (r.deletes) {
+    return c.matches
+      ? { tone: 'ok', text: `删掉功能线「${r.line}」：代码里已经没有了` }
+      : { tone: 'warn', text: c.differences.map((d) => d.text).join('；') }
+  }
   if (c.matches) return { tone: 'ok', text: '设计和实现对得上' }
   const noLine = noLineOf(c)
-  if (noLine) return { tone: 'warn', text: noLine.text }
-  return { tone: 'warn', text: `和实现有 ${c.differences.length} 处不一致` }
+  if (noLine) return { tone: 'warn', text: r.archived ? ARCHIVED_GONE : noLine.text }
+  const n = `和实现有 ${c.differences.length} 处不一致`
+  return { tone: 'warn', text: r.archived ? `${n}：${ARCHIVED_DRIFT}` : n }
 }
 
 export const REQ_DIFF_NAME: Record<ReqDiffKind, string> = {
@@ -360,6 +425,10 @@ export const REQ_DIFF_NAME: Record<ReqDiffKind, string> = {
   kind: '分类',
   order: '走向',
   no_line: '功能线',
+  not_deleted: '还在',
+  later_removed: '去掉了',
+  later_added: '加了',
+  later_kind: '分类',
   other: '其他',
 }
 
@@ -374,9 +443,9 @@ export interface ReqDiffRow {
   impl: string
 }
 
-/** 差异列表（功能线找不到的那一句已经是结论，不再列） */
+/** 差异列表（功能线找不到的那一句已经是结论，不再列）；已归档、后来改过的列和后来那一版的差异 */
 export function reqDiffRows(r: Requirement): ReqDiffRow[] {
-  return (r.comparison?.differences ?? [])
+  return (r.later ? r.later.differences : (r.comparison?.differences ?? []))
     .filter((d) => d.kind !== 'no_line')
     .map((d) => ({
       kind: d.kind,

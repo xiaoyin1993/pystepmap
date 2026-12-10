@@ -1001,6 +1001,11 @@ code {
   color: var(--failed);
   background: color-mix(in srgb, var(--failed) 14%, transparent);
 }
+/* 已归档、后来被别的变更改过 / 删掉了：不是问题，灰色 */
+.rq-mark.rq-muted {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
+}
 .rq-status {
   flex: none;
   font-size: 11px;
@@ -1092,6 +1097,18 @@ code {
   border-color: var(--failed);
   background: color-mix(in srgb, var(--failed) 9%, transparent);
 }
+.rq-verdict.rq-v-muted {
+  color: var(--text);
+  border-color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 9%, transparent);
+}
+/* 结论下面：跳到后来那一版、最新一版 */
+.rq-later {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: -4px 0 10px;
+}
 .rq-errors li {
   color: #f19a9a;
   overflow-wrap: anywhere;
@@ -1136,9 +1153,17 @@ code {
 }
 .rq-kind.k-kind,
 .rq-kind.k-order,
-.rq-kind.k-other {
+.rq-kind.k-other,
+.rq-kind.k-not_deleted {
   color: var(--decision);
   background: color-mix(in srgb, var(--decision) 12%, transparent);
+}
+/* 已归档的设计和后来那一版的差异：历史，不是问题，灰色 */
+.rq-kind.k-later_removed,
+.rq-kind.k-later_added,
+.rq-kind.k-later_kind {
+  color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 12%, transparent);
 }
 .rq-outcomes li {
   display: flex;

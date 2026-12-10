@@ -42,11 +42,14 @@
 
 1. 先看现状不变（`list_flows`、`get_flow`、`find_nodes`）。
 2. 设计写在 OpenSpec 变更的 `design.md` 里：一个围栏是 ```` ```flow ```` 的代码块，块里第一行 `功能线：<功能线的标题>`，下面
-   就是上面那种流程文本。proposal 的 What Changes 里照旧单列"流程变化"。写好后 `get_requirement`（编号就是变更名）取这份
+   就是上面那种流程文本。动了流程代码就把受影响的每条功能线整条重画一遍，哪怕走向没变、只改了某个步骤的内容或标题，
+   只有一步的功能线也写；要删掉一条功能线时写一个只有两行的块：`功能线：<标题>`，下一行 `删除`。
+   proposal 的 What Changes 里照旧单列"流程变化"。写好后 `get_requirement`（编号就是变更名）取这份
    设计画成图的平台地址给用户看。用户确认变更就是确认这份设计。
 3. 实现；任务清单里除了"`pystepmap check` 零违规"和"重新分析"，再加一项"对照设计的流程"。
 4. `analyze_project` 之后 `get_requirement`，编号就是变更名（一个变更里有几个代码块时第二个起是 `变更名#2`）；没有配置
    MCP 时用 `pystepmap requirements <项目目录>`。差异逐条告诉用户。归档后 design.md 跟着变更搬进
-   `openspec/changes/archive/`，里面的流程照样读得出来，列在"已归档"里（当时的设计：之后代码再改、和它不一致不算问题）。
+   `openspec/changes/archive/`，里面的流程照样读得出来，列在"已归档"里：被后来的变更改过、删掉的会写明是哪个变更；
+   每条线最新的一版和现在的代码对照（不一致照样标出来，告诉用户，由用户定）。
 
 把 `kit/openspec/flow-rules.yaml` 里的规则加进项目的 `openspec/config.yaml`，OpenSpec 写 proposal / design / tasks 时就会带上这几条。

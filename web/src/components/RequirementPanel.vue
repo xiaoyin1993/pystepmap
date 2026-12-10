@@ -3,11 +3,14 @@
 // 读不懂），说明，不一致的地方（"在图上看"定位到设计图上的节点；"实现里多了"的"到功能线上看"换到实现的功能线、选中那个
 // 节点），备注，设计的结局有没有测试走到（点结局在设计图上定位），需求文件，以及按对照结果够得上的状态（和写的不一样时）。
 // 点了设计图上的节点时，最上面先写这个节点：类型、标题、和实现对不上的原因（设计图没有源码，不取源码）。只读。
+// 已归档、后来被别的变更改过 / 删掉的：结论是"后来在 X 里改过 / 删掉了"，下面能跳到那一版、最新一版；"不一致的地方"换成
+// "后来的变化"（和后来那一版设计比），不显示测试覆盖（和现在的代码无关）。
 import { computed, ref, watch } from 'vue'
 import { NModal, NScrollbar } from 'naive-ui'
 import {
   descriptionParagraphs,
   designOutcomeSid,
+  laterTarget,
   outcomeRows,
   reachableNote,
   reqDiffRows,
@@ -23,12 +26,15 @@ import {
   reqData,
   reqGraph,
   reqMarks,
+  requirements,
+  selectRequirement,
   selected,
 } from '../state'
 import { renderMarkdown } from '../markdown'
 import { END_COLOR, END_NAME, NODE_TYPE_NAME } from '../theme'
 import CodeBlock from './CodeBlock.vue'
 import type { EndKind } from '../graph'
+import type { ReqVersion } from '../api'
 
 const r = computed(() => currentReq.value)
 const verdict = computed(() => (r.value ? reqVerdict(r.value) : null))
@@ -42,6 +48,27 @@ const implLine = computed(() => {
   return sid && displayBySid.value.has(sid) ? sid : ''
 })
 const run = computed(() => reqData.value?.run ?? null)
+
+/** 后来那一版、最新一版：能在列表里找到时可以点过去；找不到时只写文件 */
+const laterLinks = computed(() => {
+  const l = r.value?.later
+  if (!l) return []
+  const row = (v: ReqVersion, text: string) => ({ text, file: v.file, target: laterTarget(requirements.value, v) })
+  const out = [row(l.next, l.next.kind === 'deleted' ? '打开那个变更' : '看那一版')]
+  if (l.latest) out.push(row(l.latest, l.latest.kind === 'deleted' ? '打开删掉它的变更' : '看最新一版'))
+  return out
+})
+/** 备注：对照的、后来那一版的、分不清先后的、进行中也在改的 */
+const notes = computed(() => {
+  const x = r.value
+  if (!x) return []
+  return [
+    ...(x.comparison?.notes ?? []),
+    ...(x.later?.notes ?? []),
+    ...x.unordered.map((c) => `同一天归档的 ${c} 也写了这条线，分不清哪个在后`),
+    ...x.also_changing.map((c) => `进行中的变更 ${c} 也在改这条线`),
+  ]
+})
 
 // 设计图上点中的节点
 const node = computed(() => (selected.value?.kind === 'node' ? selected.value.node : null))
@@ -97,6 +124,12 @@ watch(
         </div>
         <h2 class="d-title">{{ r.title || r.file }}</h2>
         <p v-if="verdict" class="rq-verdict" :class="`rq-v-${verdict.tone}`" role="status">{{ verdict.text }}</p>
+        <p v-if="laterLinks.length" class="rq-later">
+          <template v-for="(l, i) in laterLinks" :key="i">
+            <button v-if="l.target" class="d-link" @click="selectRequirement(reqKeyOf(l.target))">{{ l.text }}</button>
+            <code v-else class="d-code" :title="`${l.text}：列表里没有对应的需求`">{{ l.file }}</code>
+          </template>
+        </p>
 
         <section v-if="r.errors.length" class="d-sec">
           <h3>读不懂的地方 <span class="d-n">{{ r.errors.length }}</span></h3>
@@ -111,7 +144,7 @@ watch(
         </section>
 
         <section v-if="diffs.length" class="d-sec">
-          <h3>不一致的地方 <span class="d-n">{{ diffs.length }}</span></h3>
+          <h3>{{ r.later ? '后来的变化' : '不一致的地方' }} <span class="d-n">{{ diffs.length }}</span></h3>
           <ul class="d-list rq-diffs">
             <li v-for="(d, i) in diffs" :key="i">
               <span class="rq-kind" :class="`k-${d.kind}`">{{ d.name }}</span>
@@ -124,10 +157,10 @@ watch(
           </ul>
         </section>
 
-        <section v-if="r.comparison?.notes.length" class="d-sec">
+        <section v-if="notes.length" class="d-sec">
           <h3>备注</h3>
           <ul class="d-list">
-            <li v-for="(t, i) in r.comparison.notes" :key="i" class="d-dim">{{ t }}</li>
+            <li v-for="(t, i) in notes" :key="i" class="d-dim">{{ t }}</li>
           </ul>
         </section>
 

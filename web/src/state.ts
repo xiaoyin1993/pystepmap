@@ -78,6 +78,7 @@ import {
   lineRootKey,
   nodeStop,
   parseReqRef,
+  reqDimmed,
   reqKeyOf,
   reqRef,
   reqViewMarks,
@@ -326,6 +327,8 @@ export const reqGraph = computed<ProjectGraph | null>(() =>
 const NO_REQ_MARKS = emptyReqMarks()
 /** 设计图上和实现对不上的节点（还没有实现 / 分类不一样 / 走向不一致），折叠着的分支里有几个；不看需求时为空 */
 export const reqMarks = computed<ReqViewMarks>(() => (reqMode.value ? reqViewMarks(view.value, currentReq.value) : NO_REQ_MARKS))
+/** 设计图整张变灰（已归档、后来被删掉了；或者最新一版在代码里找不到功能线）：requirements.ts 的 reqDimmed */
+export const reqDim = computed(() => reqMode.value && reqDimmed(currentReq.value))
 
 /** 当前功能线上的每一处变化（差异栏的"上一处 / 下一处"）；"运行路径"页签里、看需求时为空（差异栏不显示） */
 export const changeStops = computed<ChangeStop[]>(() =>

@@ -33,6 +33,7 @@ import {
   marks,
   maximized,
   openReqLine,
+  reqDim,
   reqMarks,
   reqMode,
   resetDefault,
@@ -45,7 +46,7 @@ import {
   type Anchor,
 } from '../state'
 import { canvasRunMarks, running } from '../runstate'
-import { statusClass } from '../requirements'
+import { reqLineAbsentNote, statusClass } from '../requirements'
 import { C, DIFF_COLOR, END_COLOR, FN_KIND_NAME, MAP_ZOOM } from '../theme'
 import { focusTop, screenRect, viewportAfterChange } from '../viewport'
 import CanvasStatus from './CanvasStatus.vue'
@@ -375,6 +376,7 @@ const reqHeader = computed(() => {
     line,
     /** link：能点过去；missing：对照过，图上没有这条线；unknown：读不懂、没对照 */
     lineState: sid && displayBySid.value.has(sid) ? 'link' : c ? 'missing' : 'unknown',
+    absent: reqLineAbsentNote(r),
   }
 })
 
@@ -425,14 +427,15 @@ function miniRunStroke(n: Node): string {
   if (n.type === 'fm-fold') return r.inside.has(n.id) ? C.task : 'transparent'
   return r.nodes.has(n.id) ? C.task : 'transparent'
 }
-/** 需求设计图的小地图描边：还没有实现的红，分类 / 走向不一致的琥珀，折叠着、里面有的红 */
+/** 需求设计图的小地图描边：还没有实现的红，分类 / 走向不一致的琥珀，后来去掉 / 改了分类的灰；折叠着、里面有的红（后来的变化灰） */
 function miniReqStroke(n: Node): string {
   const r = reqMarks.value
   if (n.type === 'fm-card' || n.type === 'fm-goto') return C.task
   if (n.type === 'fm-lane' || n.type === 'fm-stage') return 'transparent'
-  if (n.type === 'fm-fold') return r.counts.get(n.id) ? C.failed : 'transparent'
+  if (n.type === 'fm-fold') return r.counts.get(n.id) ? (r.later ? C.muted : C.failed) : 'transparent'
   const m = r.nodes.get(n.id)
-  return m ? (m.kinds[0] === 'missing' ? C.failed : C.decision) : 'transparent'
+  if (!m) return 'transparent'
+  return m.kinds[0] === 'missing' ? C.failed : m.kinds[0].startsWith('later_') ? C.muted : C.decision
 }
 const setTab = (t: 'design' | 'run') => (tab.value = t)
 </script>
@@ -464,7 +467,7 @@ const setTab = (t: 'design' | 'run') => (tab.value = t)
               功能线：{{ reqHeader.line }}
             </button>
             <span v-else-if="reqHeader.line" data-clip>
-              功能线：{{ reqHeader.line }}<template v-if="reqHeader.lineState === 'missing'">（图上还没有）</template>
+              功能线：{{ reqHeader.line }}<template v-if="reqHeader.lineState === 'missing'">{{ reqHeader.absent }}</template>
             </span>
             <span v-else>没有写功能线</span>
           </div>
@@ -543,7 +546,7 @@ const setTab = (t: 'design' | 'run') => (tab.value = t)
 
     <div
       class="canvas-wrap"
-      :class="{ 'fm-map': mapMode }"
+      :class="{ 'fm-map': mapMode, 'req-dim': reqDim }"
       :style="{ ...metricVars, '--sz': strokeScale }"
     >
       <VueFlow

@@ -25,7 +25,7 @@ import {
   retry,
   review,
 } from '../state'
-import { designLineSid } from '../requirements'
+import { reqCanvasNote, reqVerdict, verdictIsProblem } from '../requirements'
 
 const message = useMessage()
 
@@ -44,13 +44,15 @@ type Status =
   | 'no-lines'
   | 'layout-error'
   | 'req-unreadable'
+  | 'req-deletes'
   | null
 
 const status = computed<Status>(() => {
   if (review.value) return error.value ? 'layout-error' : null
   if (reqMode.value) {
     const r = currentReq.value
-    if (r && !designLineSid(reqGraph.value, r)) return 'req-unreadable'
+    const note = reqCanvasNote(r, reqGraph.value)
+    if (note) return note === 'deletes' ? 'req-deletes' : 'req-unreadable'
     return error.value ? 'layout-error' : null
   }
   if (loading.value) return 'loading'
@@ -188,6 +190,14 @@ async function copyCommand() {
       <p v-for="(e, i) in currentReq.errors" :key="i" class="cs-err">{{ e }}</p>
       <p v-if="!currentReq.errors.length" class="cs-err">后端给的设计图里没有这条需求</p>
       <p class="cs-dim">改好需求文件 <code>{{ currentReq.file }}</code> 后，点左边列表上方的"刷新"。</p>
+    </div>
+  </div>
+
+  <div v-else-if="status === 'req-deletes' && currentReq" class="canvas-overlay">
+    <div class="cs-card" role="status">
+      <h3>这个变更删掉功能线「{{ currentReq.line }}」</h3>
+      <p :class="verdictIsProblem(reqVerdict(currentReq)) ? 'cs-err' : 'cs-dim'">{{ reqVerdict(currentReq).text }}</p>
+      <p class="cs-dim">删除块没有设计的流程：只核对代码里还有没有这条功能线。</p>
     </div>
   </div>
 

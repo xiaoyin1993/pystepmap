@@ -35,7 +35,8 @@
                                                     这条记录当时的图（标为已看的那次分析的图，和 /graph 同一个格式、同样的
                                                     头和 gzip 传输）：diff 里节点的 new_id 就是这张图里的节点 id。404：没有
                                                     这条记录 / 没有存图（code no_graph：结构版本 5 时存的记录）
-    GET    /api/projects/{id}/requirements          项目里的需求（现读 .pystepmap/requirements/）、各自和最新一次分析的对照、
+    GET    /api/projects/{id}/requirements          项目里的需求（现读 .pystepmap/requirements/ 和 OpenSpec 的 flow 块）、各自和最新
+                                                    一次分析的对照（已归档、后来又被改过 / 删掉的给 later，不对照）、
                                                     设计流程的图（requirements_view.py 说明了形状）；404
     GET    /api/projects/{id}/line-tests?line=<功能线 sid>
                                                     只跑这条线的话会跑哪些测试：{"ok", "code", "reason", "tests": [测试 id],

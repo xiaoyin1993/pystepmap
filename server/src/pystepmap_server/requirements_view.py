@@ -32,23 +32,43 @@ def _coverage(cmp: rq.Comparison, missed: Uncovered | None) -> list[dict]:
 def requirements_view(root: Path, graph: ProjectGraph, missed: Uncovered | None, run_id: int | None) -> dict:
     """{"requirements": [...], "graph": 设计流程的图（和分析结果同一个格式；读不懂的需求不在里面）, "run": 算测试覆盖
     用的运行 id 或 None}。每条需求：id、title、status、line、description、flow、file、text（文件原文；读不了的文件为空）、errors、
-    archived（OpenSpec 已归档的变更里的：当时的设计）、design_line（它在
-    graph 里的功能线 id，读不懂时 None）、comparison（读不懂时 None）、reachable_status。comparison：line_sid、
-    line_title、matches、differences（kind、text、type、title、node——实现里的节点 sid、design_nodes——设计图里对应的
-    节点 sid）、notes、outcomes。"""
+    archived（OpenSpec 已归档的变更里的：当时的设计）、deletes（删除块：没有设计图，对照反过来）、design_line（它在
+    graph 里的功能线 id，读不懂、删除块时 None）、comparison（读不懂、有 later 时 None）、reachable_status、later、
+    unordered、also_changing。comparison：line_sid、line_title、matches、differences（kind、text、type、title、node——实现里的
+    节点 sid、design_nodes——设计图里对应的节点 sid）、notes、outcomes。later（已归档、后来的变更又动过这条线；没有时
+    None）：next / latest（change、label、kind changed|deleted、id——那一版需求的编号，只有"（删除）"小节时是那个变更的第一条
+    需求，都没有时 None、file）、text、differences（同上的形状，later_removed / later_kind 带这一版设计图上的节点）、notes。"""
     found = rq.load_requirements(root)
     design = rq.design_graph(found)
+    first_of = {}  # 变更 → 它的第一条需求的编号（只有"（删除）"小节的那一版跳到这里）
+    for r in found:
+        first_of.setdefault(rq.change_of(r), r.id)
+
+    def version(ver: rq.Version | None) -> dict | None:
+        if ver is None:
+            return None
+        return {"change": ver.change, "label": rq.change_label(ver.change), "kind": ver.kind,
+                "id": ver.req.id if ver.req is not None else first_of.get(ver.change), "file": ver.file}
+
     out = []
     for r in found:
         key = f"{r.file}::{r.id}"
         item = {"id": r.id, "title": r.title, "status": r.status, "line": r.line, "description": r.description,
                 "flow": r.flow_text, "file": r.file, "text": r.text, "errors": r.errors, "archived": r.archived,
+                "deletes": r.deletes, "unordered": r.unordered, "also_changing": r.also_changing, "later": None,
                 "design_line": key if key in design.functions else None, "comparison": None, "reachable_status": r.status}
-        if not r.errors:
+        sids: dict[tuple[str, str], list[str]] = {}
+        for it in rq._all_items(r.items):
+            sids.setdefault((it.kind, rq._norm(it.title)), []).append(f"{it.kind}:L{it.line}")
+        if r.later is not None:  # 后来的变更又动过这条线：不和现在的代码比
+            item["later"] = {
+                "next": version(r.later.next), "latest": version(r.later.latest), "text": rq.later_text(r),
+                "notes": r.later.notes,
+                "differences": [{"kind": d.kind, "text": d.text, "type": d.type, "title": d.title, "node": "",
+                                 "design_nodes": sids.get((d.type, rq._norm(d.title)), []) if d.kind != "later_added" else []}
+                                for d in r.later.differences]}
+        elif not r.errors:
             cmp = rq.compare(r, graph)
-            sids: dict[tuple[str, str], list[str]] = {}
-            for it in rq._all_items(r.items):
-                sids.setdefault((it.kind, rq._norm(it.title)), []).append(f"{it.kind}:L{it.line}")
             outcomes = _coverage(cmp, missed)
             covered = None if any(o["covered"] == "unknown" for o in outcomes) or not outcomes else \
                 all(o["covered"] == "covered" for o in outcomes)

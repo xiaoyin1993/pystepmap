@@ -1283,7 +1283,9 @@
    分类不一样、走向不一致琥珀色（同流程差异的"改动"）。看需求时"运行路径"的标注不出现，伪元素不会打架。 */
 .fm-leaf.req-missing::after,
 .fm-leaf.req-kind::after,
-.fm-leaf.req-order::after {
+.fm-leaf.req-order::after,
+.fm-leaf.req-later_removed::after,
+.fm-leaf.req-later_kind::after {
   content: '';
   position: absolute;
   inset: -7px;
@@ -1297,15 +1299,25 @@
   border-color: var(--decision);
   background: color-mix(in srgb, var(--decision) 9%, transparent);
 }
+/* 已归档、后来改过的设计：后来去掉的节点、后来改了分类的结局——历史，不是问题，灰色 */
+.fm-leaf.req-later_removed::after,
+.fm-leaf.req-later_kind::after {
+  border-color: var(--muted);
+  background: color-mix(in srgb, var(--muted) 8%, transparent);
+}
 .fm-leaf.fm-pill.req-missing::after,
 .fm-leaf.fm-pill.req-kind::after,
-.fm-leaf.fm-pill.req-order::after {
+.fm-leaf.fm-pill.req-order::after,
+.fm-leaf.fm-pill.req-later_removed::after,
+.fm-leaf.fm-pill.req-later_kind::after {
   border-radius: 999px;
 }
 /* 那句话骑在虚线框的上边上、靠右（同"新增""改动"角标的位置）：上下挨得近的节点之间也不盖住别的节点 */
 .fm-leaf.req-missing::before,
 .fm-leaf.req-kind::before,
-.fm-leaf.req-order::before {
+.fm-leaf.req-order::before,
+.fm-leaf.req-later_removed::before,
+.fm-leaf.req-later_kind::before {
   content: attr(data-req-label);
   position: absolute;
   z-index: 3;
@@ -1325,16 +1337,34 @@
   color: #1d1406;
   background: var(--decision);
 }
+.fm-leaf.req-later_removed::before,
+.fm-leaf.req-later_kind::before {
+  color: #15161a;
+  background: var(--muted);
+}
 /* 折叠着的分支里有对不上的节点：红色数字（点开看） */
 .fm-count.req-count {
   color: #1a0b0b;
   background: var(--failed);
 }
+/* 这一版后来被别的变更改过：里面数的是后来的变化，灰色 */
+.fm-count.req-count.later {
+  color: #15161a;
+  background: var(--muted);
+}
 /* 地图模式：字太小，只留虚线框 */
 .fm-map .fm-leaf.req-missing::before,
 .fm-map .fm-leaf.req-kind::before,
-.fm-map .fm-leaf.req-order::before {
+.fm-map .fm-leaf.req-order::before,
+.fm-map .fm-leaf.req-later_removed::before,
+.fm-map .fm-leaf.req-later_kind::before {
   visibility: hidden;
+}
+/* 已归档、后来被删掉了（或者最新一版在代码里找不到功能线）：整张设计图变灰，节点不标（state.ts 的 reqDim） */
+.canvas-wrap.req-dim .vue-flow__nodes,
+.canvas-wrap.req-dim .vue-flow__edges {
+  opacity: 0.4;
+  filter: grayscale(1);
 }
 
 /* 钻入卡片标题栏上的"再展开 N 个"：原来的步骤还调用了没展开的函数时，下拉选一个加到钻入链上。宽度由排版留出

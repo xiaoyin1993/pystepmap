@@ -1,6 +1,8 @@
 """需求模块：需求文件、设计流程的文本、和实现的对照。"""
 
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -362,7 +364,7 @@ def test_openspec_archived_changes_are_listed_last_and_blocks_under_one_heading_
     assert not cmp.matches and rq.reachable_status(found[-1], cmp) == "已归档"
     assert main(["requirements", str(tmp_path)]) == 0
     out = capsys.readouterr().out
-    assert "[已归档]" in out and "已归档的变更：下面的不一致不影响退出码" in out
+    assert "[已归档]" in out and rq.ARCHIVED_GONE in out and "还没有实现" not in out
 
 
 NO_RETURN = '''
@@ -410,3 +412,233 @@ def test_a_function_without_return_matches_a_designed_fall_off_outcome(tmp_path)
     named = cmp_of(NO_RETURN_FLOW + "结局（成功）：已删除")
     assert kinds(named) == [("missing", "已删除")]
     assert "执行到函数末尾" in named.differences[0].text and "outcome" in named.differences[0].text
+
+
+# ---------- 删除块、（删除）标题 ----------
+
+def test_a_deletion_block_is_a_requirement_that_checks_the_line_is_gone(tmp_path, shipped, graph):
+    """OpenSpec 的 flow 块里 功能线 下面只有一行「删除」：删掉这条功能线。它也是一条需求，对照反过来——代码里没有这条线
+    才对得上。「删除」和别的节点混写算读不懂。"""
+    root = openspec_project(tmp_path, shipped, "## 账户转账（删除）\n\n```flow\n功能线：账户转账\n删除\n```\n\n"
+                            "## 另一条\n\n```flow\n功能线：早就没有的线\n（删除）\n```\n\n"
+                            "## 混写\n\n```flow\n功能线：账户转账\n删除\n步骤：参数校验\n```\n")
+    _, gone, nothing, mixed = rq.load_requirements(root)
+    assert (gone.deletes, gone.items, gone.errors) == (True, [], [])
+    assert gone.title == "add-review：账户转账（删除）" and nothing.title == "add-review：另一条（删除）"
+    cmp = rq.compare(gone, graph)
+    assert not cmp.matches and [d.kind for d in cmp.differences] == ["not_deleted"]
+    assert cmp.differences[0].text == "功能线「账户转账」代码里还在（这个变更要删掉它）"
+    assert cmp.differences[0].node == "line:transfer_workflow.py::TransferWorkflow.run"
+    assert nothing.deletes and rq.compare(nothing, graph).matches and rq.reachable_status(nothing, rq.compare(nothing, graph)) == "已实现"
+    assert not mixed.deletes and any("删除" in e for e in mixed.errors)
+    assert rq.change_of(gone) == "add-review" and rq.change_of(mixed) == "add-review"
+
+
+def test_a_deletion_block_not_done_yet_names_the_line_still_in_the_code(tmp_path, shipped, graph):
+    """删除块还没删掉时对照结果指向代码里那条线（画布标题能点过去，不说"图上还没有"）；删干净了没有可指的。"""
+    root = openspec_project(tmp_path, shipped, "```flow\n功能线：账户转账\n删除\n```\n\n```flow\n功能线：早就没有的线\n删除\n```\n")
+    _, still, gone = rq.load_requirements(root)
+    cmp = rq.compare(still, graph)
+    assert (cmp.line_sid, cmp.line_title) == ("line:transfer_workflow.py::TransferWorkflow.run", "账户转账") and not cmp.matches
+    assert rq.compare(gone, graph).line_sid == ""
+
+
+def test_deletion_headings_are_read_outside_code_fences():
+    text = "### 把 Key 转为服务 Key（删除）\n```text\n# 围栏里（删除）\n```\n## 吊销 Key (删除)\n## 删除分组\n"
+    assert rq.deletion_headings(text) == ["把 Key 转为服务 Key", "吊销 Key"]
+
+
+def test_a_deletion_block_with_two_matching_lines_cannot_be_checked(tmp_path):
+    """两个 @workflow(title="订单退款")：对上不止一条，没法说删掉了。"""
+    (tmp_path / "a.py").write_text(REFUND, encoding="utf-8")
+    (tmp_path / "b.py").write_text(REFUND.replace("def refund(", "def refund_again("), encoding="utf-8")
+    change = tmp_path / "openspec/changes/drop"
+    change.mkdir(parents=True)
+    (change / "design.md").write_text("```flow\n功能线：订单退款\n删除\n```\n", encoding="utf-8")
+    [r] = rq.load_requirements(tmp_path)
+    cmp = rq.compare(r, analyze_project(tmp_path))
+    assert [d.text for d in cmp.differences] == ["功能线「订单退款」对上不止一条，没法核对删没删"] and not cmp.matches
+
+
+# ---------- 已归档的设计：后来被哪个变更改掉了 ----------
+
+def archived(root: Path, change: str, text: str) -> None:
+    """openspec/changes/<change>/design.md（change 可以是 archive/<目录>）"""
+    folder = root / "openspec/changes" / change
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "design.md").write_text(text, encoding="utf-8")
+
+
+def flow_md(line: str, flow: str = REFUND_FLOW, heading: str = "流程") -> str:
+    return f"## {heading}\n\n```flow\n功能线：{line}\n{flow}```\n\n"
+
+
+REFUND_LATER = (REFUND_FLOW.replace("    步骤：提交人工审核\n", "").replace("步骤：原路退款\n", "步骤：原路退款\n步骤：通知用户\n")
+                .replace("结局（失败）：退款失败", "结局（跳过）：退款失败"))
+
+
+def by_id(root: Path) -> dict[str, rq.Requirement]:
+    return {r.id: r for r in rq.load_requirements(root)}
+
+
+def test_an_archived_design_points_at_the_change_that_changed_or_deleted_its_line_later(tmp_path):
+    """不在 git 里、日期各不相同：a 的订单退款后来在 b 里改过（去掉一步、加一步、一个结局改了分类），再后来在 c 里只写了一个
+    "（删除）"小节——删掉了。"""
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-02-b", flow_md("订单退款", REFUND_LATER))
+    archived(tmp_path, "archive/2026-01-03-c", "### 订单退款（删除）\n\n整条删掉。\n\n" + flow_md("别的线", "步骤：x\n结局（成功）：好\n"))
+    found = by_id(tmp_path)
+    a, b, c = found["archive/2026-01-01-a"], found["archive/2026-01-02-b"], found["archive/2026-01-03-c"]
+    assert (a.later.next.change, a.later.next.kind, a.later.next.req is b) == ("archive/2026-01-02-b", "changed", True)
+    assert a.later.next.file == "openspec/changes/archive/2026-01-02-b/design.md"
+    assert (a.later.latest.change, a.later.latest.kind, a.later.latest.req) == ("archive/2026-01-03-c", "deleted", None)
+    assert a.later.latest.file == "openspec/changes/archive/2026-01-03-c/design.md"
+    assert [(d.kind, d.type, d.title) for d in a.later.differences] == [
+        ("later_removed", "step", "提交人工审核"), ("later_added", "step", "通知用户"), ("later_kind", "end", "退款失败")]
+    assert [d.text for d in a.later.differences] == [
+        "步骤「提交人工审核」后来去掉了", "后来加了步骤「通知用户」", "结局「退款失败」后来改成了跳过（原来是失败）"]
+    assert rq.later_text(a) == "后来在 b（2026-01-02）里改过，再后来在 c（2026-01-03）里删掉了"
+    assert (b.later.next.kind, b.later.latest, b.later.differences) == ("deleted", None, [])
+    assert rq.later_text(b) == "后来在 c（2026-01-03）里删掉了" and c.later is None and rq.later_text(c) == ""
+    assert [rq.change_label(x) for x in ("archive/2026-12-10-rework-service-keys", "specs/api-keys", "archive/nodate")] == [
+        "rework-service-keys（2026-12-10）", "specs/api-keys", "nodate"]
+
+
+def test_a_later_change_with_a_deletion_block_points_at_that_block(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-02-b", flow_md("订单退款", REFUND_LATER))
+    archived(tmp_path, "archive/2026-01-02-b-more", "")  # 没有 flow 的变更不算
+    archived(tmp_path, "archive/2026-01-03-c", "```flow\n功能线：订单退款\n删除\n```\n")
+    found = by_id(tmp_path)
+    a = found["archive/2026-01-01-a"]
+    assert a.later.latest.req is found["archive/2026-01-03-c"] and a.later.latest.kind == "deleted"
+    assert rq.later_text(a) == "后来在 b（2026-01-02）里改过，再后来在 c（2026-01-03）里删掉了"
+
+
+def test_mentions_in_prose_are_not_later_changes_and_in_progress_changes_only_add_a_note(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-02-b", "订单退款这条线只改了内容，没有 flow 块。\n\n## 订单退款\n\n不重画。\n")
+    archived(tmp_path, "add-vip", flow_md("订单退款", REFUND_LATER))
+    latest = by_id(tmp_path)["archive/2026-01-01-a"]
+    assert latest.later is None and latest.also_changing == ["add-vip"] and latest.unordered == []
+
+
+def test_a_flow_block_in_specs_is_newer_than_every_archived_change(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    spec = tmp_path / "openspec/specs/refund/spec.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text(flow_md("订单退款", REFUND_LATER), encoding="utf-8")
+    found = by_id(tmp_path)
+    assert found["archive/2026-01-01-a"].later.next.change == "specs/refund" and found["specs/refund"].later is None
+    assert rq.later_text(found["archive/2026-01-01-a"]) == "后来在 specs/refund 里改过"
+
+
+def test_two_versions_with_the_same_nodes_or_an_unreadable_later_one_say_so(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款") + flow_md("退款二", heading="二"))
+    archived(tmp_path, "archive/2026-01-02-b", flow_md("订单退款") + flow_md("退款二", "乱写\n", heading="二"))
+    found = by_id(tmp_path)
+    same, broken_next = found["archive/2026-01-01-a"], found["archive/2026-01-01-a#2"]
+    assert same.later.differences == [] and same.later.notes == ["后来在 b（2026-01-02）重画过，节点没有变化（走向的变化这里不比）"]
+    assert broken_next.later.differences == [] and broken_next.later.notes == ["后来在 b（2026-01-02）改过，那一版读不懂，比不了"]
+
+
+def git(root: Path, *args: str, when: str | None = None) -> None:
+    env = {**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when} if when else None
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                    *args], cwd=root, check=True, capture_output=True, env=env)
+
+
+def test_same_day_changes_are_ordered_by_first_commit_and_unordered_when_git_cannot_tell(tmp_path):
+    """同一天归档的：按目录第一次进 git 的时间排（git mv 搬进 archive/ 的按搬进来那次算）；没提交的最新；同一个提交里的
+    分不清先后——互相记在 unordered，谁也不算谁的后来。"""
+    git(tmp_path, "init", "-q")
+    archived(tmp_path, "archive/2026-01-01-zeta", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-01-o", flow_md("退款二"))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "zeta o", when="2026-01-01T10:00:00+0800")
+    archived(tmp_path, "archive/2026-01-01-alpha", flow_md("订单退款", REFUND_LATER))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "alpha", when="2026-01-01T11:00:00+0800")
+    archived(tmp_path, "mu", flow_md("订单退款"))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "mu", when="2026-01-01T09:00:00+0800")
+    git(tmp_path, "mv", "openspec/changes/mu", "openspec/changes/archive/2026-01-01-mu")
+    git(tmp_path, "commit", "-qm", "archive mu", when="2026-01-01T12:00:00+0800")
+    archived(tmp_path, "archive/2026-01-01-p", flow_md("退款二", REFUND_LATER))
+    archived(tmp_path, "archive/2026-01-01-q", flow_md("退款二"))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "p q", when="2026-01-01T13:00:00+0800")
+    archived(tmp_path, "archive/2026-01-01-beta", flow_md("订单退款", REFUND_LATER))  # 不提交
+    times = rq.archive_times(tmp_path)
+    assert set(times) == {"2026-01-01-zeta", "2026-01-01-o", "2026-01-01-alpha", "2026-01-01-mu", "2026-01-01-p", "2026-01-01-q"}
+    assert times["2026-01-01-zeta"] < times["2026-01-01-alpha"] < times["2026-01-01-mu"] < times["2026-01-01-p"] == times["2026-01-01-q"]
+    f = by_id(tmp_path)
+    zeta, alpha, mu, beta = (f[f"archive/2026-01-01-{n}"] for n in ("zeta", "alpha", "mu", "beta"))
+    assert (zeta.later.next.change, zeta.later.latest.change) == ("archive/2026-01-01-alpha", "archive/2026-01-01-beta")
+    assert alpha.later.next.change == "archive/2026-01-01-mu" and mu.later.next.change == "archive/2026-01-01-beta"
+    assert mu.unordered == [] and beta.later is None
+    o, p, q = (f[f"archive/2026-01-01-{n}"] for n in ("o", "p", "q"))
+    assert (o.later.next.change, o.later.latest) == ("archive/2026-01-01-p", None)
+    assert p.later is None and q.later is None and p.unordered == ["q（2026-01-01）"] and q.unordered == ["p（2026-01-01）"]
+    outside = tmp_path.parent / f"{tmp_path.name}-norepo"
+    outside.mkdir()
+    assert rq.archive_times(outside) is None
+
+
+def test_without_git_same_day_changes_are_unordered(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-b", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款", REFUND_LATER))
+    f = by_id(tmp_path)
+    a, b = f["archive/2026-01-01-a"], f["archive/2026-01-01-b"]
+    assert a.later is None and b.later is None and a.unordered == ["b（2026-01-01）"] and b.unordered == ["a（2026-01-01）"]
+
+
+def test_archive_times_work_when_the_project_is_a_subdirectory_of_the_repository(tmp_path):
+    git(tmp_path, "init", "-q")
+    archived(tmp_path / "svc", "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path / "other", "archive/2026-01-01-x", flow_md("订单退款"))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "a", when="2026-01-01T10:00:00+0800")
+    assert set(rq.archive_times(tmp_path / "svc")) == {"2026-01-01-a"}
+
+
+def test_archive_times_see_the_root_commit_even_when_git_config_hides_it(tmp_path):
+    """log.showRoot=false 时 git log 不列根提交的文件：归档目录不能因此被当成没提交（算最新，先后就说反了）。"""
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "config", "log.showRoot", "false")
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "a", when="2026-01-01T10:00:00+0800")
+    assert set(rq.archive_times(tmp_path)) == {"2026-01-01-a"}
+
+
+def test_cli_says_when_same_day_changes_cannot_be_ordered_and_when_an_open_change_also_touches_the_line(tmp_path, capsys):
+    (tmp_path / "refund.py").write_text(REFUND, encoding="utf-8")
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-01-b", flow_md("订单退款", REFUND_LATER))
+    archived(tmp_path, "open", flow_md("订单退款"))
+    main(["requirements", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "  注意：同一天归档的 b（2026-01-01）也写了这条线，分不清哪个在后\n" in out
+    assert "  注意：同一天归档的 a（2026-01-01）也写了这条线，分不清哪个在后\n" in out
+    assert out.count("  注意：进行中的变更 open 也在改这条线\n") == 2
+
+
+def test_cli_says_which_later_change_changed_an_archived_design_and_flags_drift_in_the_newest(tmp_path, capsys):
+    (tmp_path / "refund.py").write_text(REFUND, encoding="utf-8")
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-02-b", flow_md("订单退款", REFUND_FLOW.replace("步骤：原路退款\n", "步骤：原路退款\n步骤：通知用户\n")))
+    archived(tmp_path, "drop", "```flow\n功能线：别的线\n删除\n```\n")
+    assert main(["requirements", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "  后来在 b（2026-01-02）里改过\n" in out
+    assert f"  （已归档的最新一版：{rq.ARCHIVED_DRIFT}；不影响退出码）" in out
+    assert "  删掉功能线「别的线」：代码里已经没有了" in out
+
+
+def test_the_retired_wording_that_archived_mismatches_are_no_problem_is_gone_from_every_surface():
+    """已归档的不一致原来说"不算问题、不用照着改代码"；现在说可能是设计过时了、告诉用户由用户定。命令行、MCP、网页不能还留着旧说法。"""
+    repo = Path(__file__).resolve().parents[2]
+    hits = [p.relative_to(repo).as_posix() for d in ("core/src", "server/src", "web/src") for p in (repo / d).rglob("*")
+            if p.suffix in {".py", ".ts", ".vue"} and any(w in p.read_text(encoding="utf-8") for w in ("不一致不算问题", "不用照着改代码"))]
+    assert hits == []

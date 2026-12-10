@@ -24,3 +24,9 @@ def test_snippet_shape():
     section = text.split("  tasks:", 1)[1]
     assert "零违规" in section and "重新生成流程图" in section
     assert "流程变化" in text.split("  proposal:", 1)[1].split("\n  ", 1)[1]
+
+
+def test_design_rule_covers_deleting_a_line_and_redrawing_after_any_flow_code_change():
+    design = SNIPPET.read_text(encoding="utf-8").split("  design:", 1)[1].split("\n  tasks:", 1)[0]
+    assert "删除" in design and "功能线：" in design and "只有一步的功能线也写" in design
+    assert "流程不变时不写这个代码块" not in design

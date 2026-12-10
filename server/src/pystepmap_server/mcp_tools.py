@@ -95,7 +95,8 @@ OPENSPEC_HOW = ("把改完之后的流程写成 OpenSpec 变更的 design.md 里
                 "下面每行一个节点（`步骤：标题`、`判断：标题` 下面缩进 `是：` / `否：`、`循环：标题`、`结局（成功|跳过|失败）：标题`），"
                 "标题和代码里图上节点的标题一致；入口函数成功的那条路不写 return 时（没有返回内容的接口），成功的结局写 "
                 "`结局（成功）：执行到函数末尾`。写好后调 get_requirement（编号就是变更名），把它给的流程图地址交给用户看图确认；"
-                "实现并 analyze_project 之后再用 get_requirement 对照。")
+                "实现并 analyze_project 之后再用 get_requirement 对照。改了带标记的流程代码，哪怕走向不变、只改了某个步骤的内容或标题，"
+                "也把受影响的每条功能线改完之后的整条流程各写一块；删掉一条功能线时写一个只有两行的 flow 块：`功能线：<标题>` 和 `删除`。")
 PATHS_CAVEAT = "下面列的是图上能走到各个结局的路径：只按连线，不判断前后条件是否互相矛盾，可能含实际走不到的组合；转述前对照源码核对。"
 MAX_ITEMS = 30  # project_status 里每类问题最多列几处
 MAX_BLIND = 20  # project_status 里最多列几处可能落在项目代码上的调用
@@ -334,6 +335,13 @@ def node_line(fg: FunctionGraph, node: Node) -> str:
 def _no_line(cmp: rq.Comparison) -> rq.Difference | None:
     """对照时图上找不到这条需求的功能线（还没有实现，或者名字对不上）：那一条说明；找到了时 None。"""
     return next((d for d in cmp.differences if d.kind == "no_line"), None)
+
+
+def _req_verdict(r: rq.Requirement, cmp: rq.Comparison) -> str:
+    """_verdict，删除块换成它自己的说法：删干净了 / 还在。"""
+    if not r.deletes:
+        return _verdict(cmp)
+    return f"删掉功能线「{r.line}」：代码里已经没有了" if cmp.matches else "；".join(d.text for d in cmp.differences)
 
 
 def _verdict(cmp: rq.Comparison) -> str:
@@ -1490,14 +1498,22 @@ class Tools:
         old = sum(r.archived for r in found)
         for i, r in enumerate(found):  # 已归档的排在最后（load_openspec 的顺序）
             if r.archived and (i == 0 or not found[i - 1].archived):
-                out += ["", f"已归档的变更里的 {old} 条（当时的设计：和现在的代码不一致不算问题，不用照着改代码）："]
+                out += ["", f"已归档的变更里的 {old} 条（被后来的变更改过、删掉的只说是哪个变更；每条线最新的一版和现在的代码对照）："]
             status = "OpenSpec 已归档" if r.archived else "OpenSpec" if r.source == "openspec" else r.status or "？"
             out.append(f"- {r.id or '（没有编号）'}  {r.title}  [{status}]  功能线：{r.line or '（没写）'}")
             if r.errors:
                 out.append(f"    读不懂（{r.file}）：{'；'.join(r.errors[:3])}")
                 continue
+            if r.later is not None:  # 后来的变更又动过这条线：只说是哪个变更，不和现在的代码比
+                n = r.later.next
+                see = f"（get_requirement {n.req.id} 看那一版）" if n.kind == "changed" and n.req is not None and n.req.id else ""
+                out.append(f"    {rq.later_text(r)}{see}")
+                continue
             cmp = rq.compare(r, v.graph)
-            out.append("    " + (_verdict(cmp) + ("" if cmp.matches or _no_line(cmp) else "（get_requirement 看详情）")))
+            if r.archived and not cmp.matches:  # 已归档的最新一版
+                out.append("    " + (rq.ARCHIVED_GONE if _no_line(cmp) else f"{_verdict(cmp)}——{rq.ARCHIVED_DRIFT}"))
+                continue
+            out.append("    " + (_req_verdict(r, cmp) + ("" if cmp.matches or _no_line(cmp) or r.deletes else "（get_requirement 看详情）")))
         return _cap("\n".join(out), "需求太多：用 get_requirement 看具体的一条")
 
     def _requirement(self, v: _View, ref: str) -> rq.Requirement:
@@ -1516,7 +1532,7 @@ class Tools:
 
     def _requirement_text(self, v: _View, r: rq.Requirement) -> str:
         external = r.source == "openspec"  # 写在 OpenSpec 文件里的：状态不存在文件里，改它就是改那个文件
-        status = "已归档（OpenSpec 归档的变更：这是当时的设计，和现在的代码不一致不算问题）" if r.archived else \
+        status = "已归档（OpenSpec 归档的变更）" if r.archived else \
             "由 OpenSpec 的变更流程管（这里不存）" if external else r.status
         out = [f"需求 {r.id}「{r.title}」  状态：{status}  功能线：{r.line or '（没写）'}",
                f"文件：{r.file}" + ("（OpenSpec 文件里的 flow 代码块；要改设计就改这个文件）" if external else ""), ""]
@@ -1525,11 +1541,25 @@ class Tools:
         out += ["设计的流程：", r.flow_text, ""]
         if r.errors:
             return "\n".join([*out, "这条需求读不懂，没有对照：", *(f"- {e}" for e in r.errors)])
-        out += [self._picture(v, r), ""]
+        if not r.deletes:  # 删除块没有设计图
+            out += [self._picture(v, r), ""]
+        side = rq.side_notes(r)  # 同一天归档分不清先后的；进行中的变更也在改这条线的
+        if r.later is not None:  # 后来的变更又动过这条线：说是哪个变更、两版差在哪，不和现在的代码比
+            out.append(f"后来：{rq.later_text(r)}")
+            out += [f"- {d.text}" for d in r.later.differences]
+            out += [f"注意：{n}" for n in [*r.later.notes, *side]]
+            out += [f"{label}：get_requirement {ver.req.id}" for label, ver in (("那一版", r.later.next), ("最新的一版", r.later.latest))
+                    if ver is not None and ver.req is not None and ver.req.id]
+            return "\n".join(out)
         cmp = rq.compare(r, v.graph)
         no_line = _no_line(cmp)
-        if cmp.matches:
+        if r.deletes:
+            out.append(f"对照：功能线「{r.line}」代码里已经没有了，删干净了。" if cmp.matches else
+                       "对照：" + "；".join(d.text for d in cmp.differences) + "。")
+        elif cmp.matches:
             out.append(f"对照：设计和实现对得上（功能线 {cmp.line_title} [{cmp.line_sid}]）。")
+        elif no_line and r.archived:
+            out.append(f"对照：{rq.ARCHIVED_GONE}。")
         elif no_line:  # 没有可以对照的实现：不是"几处不一致"，设计的节点也不逐个再列一遍
             out.append(f"对照：{_verdict(cmp)}。")
         else:
@@ -1537,7 +1567,10 @@ class Tools:
             out.append(f"对照：和实现有 {len(cmp.differences)} 处不一致{where}：")
             out += [f"- {d.text}" + (f"  [{d.node}]" if d.node else "") for d in cmp.differences]
         out += [f"注意：{n}" for n in cmp.notes]
-        covered, rows = self._outcome_coverage(v, cmp)
+        if r.archived and not cmp.matches and not no_line:
+            out.append(f"注意：{rq.ARCHIVED_DRIFT}。把不一致告诉用户，由用户定，不要自己去改代码或改归档文件。")
+        out += [f"注意：{n}" for n in side]
+        covered, rows = self._outcome_coverage(v, cmp) if not r.deletes else (None, [])
         if rows:
             out += ["", "设计的结局有没有测试走到：", *rows]
         can = rq.reachable_status(r, cmp, covered)

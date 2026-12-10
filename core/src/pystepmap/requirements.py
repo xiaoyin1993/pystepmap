@@ -43,11 +43,18 @@
 走向只在根函数里比（派发出去的任务里的顺序不比）。
 
 项目用 OpenSpec 管需求时不用另写需求文件：OpenSpec 的 Markdown 文件（openspec/changes/<变更>/ 下的；openspec/specs/ 下的；
-已归档的 openspec/changes/archive/<变更>/ 下的也读，编号是 archive/<变更名>，状态"已归档"，排在最后——那是当时的设计，
-和现在的代码不一致不算问题）里每个 ```flow 代码块就是一条需求，写法同上，块里第一行写 `功能线：账户转账`。编号是变更名
+已归档的 openspec/changes/archive/<变更>/ 下的也读，编号是 archive/<变更名>，状态"已归档"，排在最后——见下面"已归档的设计"）
+里每个 ```flow 代码块就是一条需求，写法同上，块里第一行写 `功能线：账户转账`。编号是变更名
 （一个变更里有几块时第二块起是 `变更名#2`；specs 下的是 `specs/<能力名>`），标题是变更名加代码块上方最近的标题（同一个小节里放了
 几块时改用各自写的功能线，免得重名）。
 状态不存在文件里（变更的进度由 OpenSpec 管）：进行中的变更按"已确认"对照，specs 下的按"已实现"对照。
+删掉一条功能线写一个删除块：块里 `功能线：账户转账` 下面只有一行 `删除`（deletes）。它也是一条需求，标题末尾带"（删除）"，
+对照反过来——图上没有这条功能线才对得上，还在时一处 not_deleted；不画设计图。只写一个 `### <功能线>（删除）` 小节、
+不写删除块的旧写法由 deletion_headings 认出来，只用来找已归档的设计"后来被谁删了"。
+已归档的设计（load_requirements 里 _link_later 填）：之后第一个动过同一条功能线的已归档变更（或 specs/）是 later.next——
+写了同名功能线的 flow 块是改过（和那一版设计直接比，不再和现在的代码比），删除块或"（删除）"小节是删掉了；正文里只是
+提到不算。先后按目录名开头的日期、再按目录第一次进 git 的时间（没提交的最新）；同一天又分不清先后（同一个提交、没有 git）
+时不下结论，记进 unordered。之后没有变更再动它的是这条线最新的一版，照常和代码对照（对不上时说 ARCHIVED_DRIFT / ARCHIVED_GONE）。
 
 只用标准库；只读项目文件——写文件只有 save_requirement，由调用方（MCP 的保存工具）明确调用，只写
 .pystepmap/requirements/，不写 OpenSpec 的文件。
@@ -55,7 +62,9 @@
 
 from __future__ import annotations
 
+import math
 import re
+import subprocess
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -110,11 +119,15 @@ class Requirement:
     text: str = ""  # 文件的原文（从文件读出来的才有；给界面看）
     source: str = "pystepmap"  # pystepmap：.pystepmap/requirements/ 里的文件；openspec：OpenSpec 文件里的 flow 代码块
     archived: bool = False  # OpenSpec 已归档的变更（openspec/changes/archive/<变更>/）里的：当时的设计，列出来但和正在做的分开
+    deletes: bool = False  # OpenSpec 的删除块（功能线下面只有一行「删除」）：这个变更删掉这条功能线，对照时代码里没有它才对
+    later: Later | None = None  # 已归档的：之后的变更怎么动了这条功能线（_link_later 填；没有时这一版就是最新的）
+    unordered: list[str] = field(default_factory=list)  # 已归档的：同一天归档、分不清先后、也写了这条线的变更（change_label）
+    also_changing: list[str] = field(default_factory=list)  # 已归档的最新一版：进行中的变更里也写了这条线的变更名
 
 
 @dataclass
 class Difference:
-    kind: str  # missing / extra / kind / order / no_line
+    kind: str  # missing / extra / kind / order / no_line；删除块：not_deleted
     text: str  # 给人看的一句
     type: str = ""  # 节点类型 step / cond / loop / end
     title: str = ""
@@ -128,10 +141,37 @@ class Comparison:
     differences: list[Difference] = field(default_factory=list)
     outcomes: list[tuple[str, str, str]] = field(default_factory=list)  # 设计的结局：(标题, 分类, 实现里的节点 sid 或 "")
     notes: list[str] = field(default_factory=list)
+    deletes: bool = False  # 删除块的对照：没有找到功能线才是对的
 
     @property
     def matches(self) -> bool:
-        return bool(self.line_sid) and not self.differences
+        return (bool(self.line_sid) or self.deletes) and not self.differences
+
+
+@dataclass
+class Version:
+    """一条功能线在某个变更里的一版（_link_later 用）。"""
+
+    change: str  # 编号前缀：archive/<目录名> 或 specs/<能力>
+    kind: str  # changed（写了整条流程）/ deleted（删除块或"（删除）"小节）
+    req: Requirement | None  # 那一版的需求（flow 块、删除块）；只有"（删除）"小节时 None
+    file: str  # 那一版所在的文件（相对项目根）
+
+
+@dataclass
+class Later:
+    """一条已归档的需求之后，同一条功能线怎么样了。"""
+
+    next: Version  # 之后第一个动过这条线的
+    latest: Version | None  # 这条线最后一版；就是 next、或者最后几版分不清先后时 None
+    differences: list[Difference]  # next 改过、两版都读得懂时：later_removed / later_added / later_kind
+    notes: list[str]
+
+
+# 已归档的最新一版（之后没有变更再动它）和代码对不上时的说法：不替人下结论
+ARCHIVED_DRIFT = "最后一次设计之后代码又变了：可能是代码要改，也可能是后来的变更改了标题、没有重画设计"
+ARCHIVED_GONE = "现在的代码里没有这条功能线了，归档里查不到是哪个变更删的或改了名"
+_DATED = re.compile(r"^(\d{4}-\d{2}-\d{2})-(.+)$")  # 归档目录名：OpenSpec 归档时加的日期 + 变更名
 
 
 # ---------- 读文件 ----------
@@ -272,6 +312,8 @@ def parse_requirement(text: str, file: str = "") -> Requirement:
 
 _FENCE = re.compile(r"^(`{3,}|~{3,})\s*([^\s`]*)")
 _LINE_HEAD = re.compile(r"^\s*功能线\s*[：:]\s*(.*)$")
+_DELETE = re.compile(r"^[（(]?\s*删除\s*[）)]?\s*[：:]?$")  # 删除块里那一行
+_DELETED_HEADING = re.compile(r"^(.*?)\s*[（(]\s*删除\s*[）)]$")  # 旧写法：小节标题 "<功能线>（删除）"
 
 
 def flow_blocks(text: str) -> list[tuple[str, str]]:
@@ -293,6 +335,28 @@ def flow_blocks(text: str) -> list[tuple[str, str]]:
         elif s.startswith("#"):
             heading = s.lstrip("#").strip()
     return out
+
+
+def deletion_headings(text: str) -> list[str]:
+    """Markdown 里代码围栏之外、以「（删除）」结尾的标题：去掉这个后缀的标题文字（"### 把 Key 转为服务 Key（删除）" →
+    "把 Key 转为服务 Key"）。删掉一条功能线的旧写法——只写一个这样的小节、不写删除块——靠它认出来。"""
+    out: list[str] = []
+    fence = ""
+    for raw in text.splitlines():
+        s = raw.strip()
+        if fence:
+            if s.startswith(fence) and not s.strip(fence[0]):
+                fence = ""
+        elif m := _FENCE.match(s):
+            fence = m.group(1)
+        elif s.startswith("#") and (h := _DELETED_HEADING.match(s.lstrip("#").strip())) and h.group(1).strip():
+            out.append(h.group(1).strip())
+    return out
+
+
+def change_of(r: Requirement) -> str:
+    """OpenSpec 的需求属于哪个变更（规格）：编号去掉末尾的 #n（archive/2026-12-10-service-keys#2 → archive/2026-12-10-service-keys）。"""
+    return re.sub(r"#\d+$", "", r.id)
 
 
 def _openspec_files(root: Path) -> list[tuple[Path, str]]:
@@ -359,8 +423,20 @@ def load_openspec(root: Path) -> list[Requirement]:
                             status=ARCHIVED if archived else "已实现" if prefix.startswith("specs/") else "已确认",
                             line=line, description="", flow_text="\n".join(rows).strip("\n"), file=rel, text=text,
                             source="openspec", archived=archived)
+            kept = [x.strip() for x in rows if x.strip() and not x.strip().startswith("#")]
+            if any(_DELETE.match(x) for x in kept):
+                if len(kept) == 1:  # 删除块：没有设计的流程，不解析
+                    r.deletes = True
+                    if not _DELETED_HEADING.match(r.title):
+                        r.title += "（删除）"
+                    if not line:
+                        r.errors.append("flow 代码块里没有写功能线（块里第一行写 功能线：<功能线的标题>）")
+                    out.append(r)
+                    continue
+                r.errors.append("删除块里只能有一行「删除」，不能和步骤、判断写在一起（要删掉整条功能线就只写「删除」，"
+                                "要改流程就把改完之后的整条流程写出来）")
             r.items, errors = parse_flow(r.flow_text)
-            r.errors = [f"设计的流程 {e}" for e in errors]
+            r.errors += [f"设计的流程 {e}" for e in errors]
             if not line:
                 r.errors.append("flow 代码块里没有写功能线（块里第一行写 功能线：<功能线的标题>）")
             out.append(r)
@@ -374,8 +450,165 @@ def uses_openspec(root: Path) -> bool:
 
 def load_requirements(root: Path) -> list[Requirement]:
     """项目里的全部需求：.pystepmap/requirements/ 里的文件（按编号、文件名排序），后面是 OpenSpec 文件里的 flow 代码块
-    （load_openspec）。都没有时空；读不了、太大的需求文件也列出来（errors 里说明）。链接到别处的文件不读。"""
-    return _load_own(root) + load_openspec(root)
+    （load_openspec）。都没有时空；读不了、太大的需求文件也列出来（errors 里说明）。链接到别处的文件不读。已归档的
+    填上 later / unordered / also_changing（_link_later）。"""
+    found = _load_own(root) + load_openspec(root)
+    _link_later(root, found)
+    return found
+
+
+# ---------- 已归档的设计：后来被哪个变更改掉了 ----------
+
+def archive_times(root: Path) -> dict[str, float] | None:
+    """已归档的变更目录（openspec/changes/archive/<目录>）第一次进 git 的提交时间（unix 秒）：目录名 → 时间；不在字典里的
+    目录还没提交。git 跑不了、不是 git 仓库时 None。只读：一次 git log。--no-renames：用 git mv 搬进 archive/ 的也算
+    搬进来那一次；--relative：项目是仓库的子目录时路径照样从项目根算；--root：配置了 log.showRoot=false 时根提交里的
+    文件也要列（不然根提交里归档的目录算成没提交、最新，先后就说反了）。"""
+    base = f"{OPENSPEC_DIR}/changes/{ARCHIVE_DIR}"
+    try:
+        run = subprocess.run(["git", "-c", "core.quotepath=off", "log", "--root", "--no-renames", "--relative", "--diff-filter=A",
+                              "--format=%x00%ct", "--name-only", "--", base],
+                             cwd=root, capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if run.returncode != 0:
+        return None
+    out: dict[str, float] = {}
+    when = 0.0
+    for raw in run.stdout.splitlines():
+        if raw.startswith("\0"):
+            try:
+                when = float(raw[1:])
+            except ValueError:
+                when = 0.0
+        elif raw.startswith(base + "/"):
+            name = raw[len(base) + 1:].split("/", 1)[0]
+            out[name] = min(out.get(name, when), when)
+    return out
+
+
+def change_label(change: str) -> str:
+    """变更在文字里的写法：archive/2026-12-10-rework-service-keys → rework-service-keys（2026-12-10）；别的照原样。"""
+    if change.startswith(ARCHIVE_DIR + "/"):
+        name = change.split("/", 1)[1]
+        m = _DATED.match(name)
+        return f"{m.group(2)}（{m.group(1)}）" if m else name
+    return change
+
+
+def _spaced(label: str) -> str:
+    """句子里引用一个变更的写法（change_label），后面接中文时补一个空格（以全角括号结尾的不补）。"""
+    return label if label.endswith("）") else label + " "
+
+
+def _cite(change: str) -> str:
+    return _spaced(change_label(change))
+
+
+def side_notes(r: Requirement) -> list[str]:
+    """需求旁边要提一句的：同一天归档、分不清先后、也写了这条线的变更；也在改这条线的进行中的变更。"""
+    return ([f"同一天归档的 {_spaced(c)}也写了这条线，分不清哪个在后" for c in r.unordered]
+            + [f"进行中的变更 {_spaced(c)}也在改这条线" for c in r.also_changing])
+
+
+def design_differences(old: list[Item], new: list[Item]) -> list[Difference]:
+    """两版设计的差异，按"类型 + 标题"配对（同对照），每个节点只报一次：这一版有、后来没有（later_removed，按这一版的
+    先后）；后来有、这一版没有（later_added，按后来那一版的先后）；结局分类变了（later_kind）。走向不比。"""
+    def firsts(items: list[Item]) -> dict[tuple[str, str], Item]:
+        out: dict[tuple[str, str], Item] = {}
+        for it in _all_items(items):
+            out.setdefault((it.kind, _norm(it.title)), it)
+        return out
+
+    a, b = firsts(old), firsts(new)
+    diffs = [Difference("later_removed", f"{TYPE_NAMES[it.kind]}「{it.title}」后来去掉了", it.kind, it.title)
+             for key, it in a.items() if key not in b]
+    diffs += [Difference("later_added", f"后来加了{TYPE_NAMES[it.kind]}「{it.title}」", it.kind, it.title)
+              for key, it in b.items() if key not in a]
+    diffs += [Difference("later_kind", f"结局「{it.title}」后来改成了{END_NAMES.get(b[key].end_kind, b[key].end_kind)}"
+                                       f"（原来是{END_NAMES.get(it.end_kind, it.end_kind)}）", "end", it.title)
+              for key, it in a.items() if it.kind == "end" and key in b and b[key].end_kind != it.end_kind]
+    return diffs
+
+
+def later_text(r: Requirement) -> str:
+    """一句话：后来在 X 里改过 / 删掉了（再后来在 Y 里删掉了；最新的一版在 Y）。没有 later 时空串。"""
+    if r.later is None:
+        return ""
+    n, last = r.later.next, r.later.latest
+    text = f"后来在 {_cite(n.change)}里{'删掉了' if n.kind == 'deleted' else '改过'}"
+    if last is not None:
+        text += (f"，再后来在 {_cite(last.change)}里删掉了" if last.kind == "deleted"
+                 else f"；最新的一版在 {change_label(last.change)}")
+    return text
+
+
+def _link_later(root: Path, reqs: list[Requirement]) -> None:
+    """给每条已归档的需求找"之后第一个动过同一条功能线的变更"（later）。版本来自已归档变更和 specs/ 里的 flow 块、删除块，
+    以及已归档变更里的"<功能线>（删除）"小节；同一个变更里同一条线只留一版（有删除就算删除，不然取最后一块）。先后：
+    已归档的按目录名开头的日期，再按目录第一次进 git 的时间（没提交的最新）；specs/ 比所有归档都新。先后键相同（同一天、
+    同一个提交，或者没有 git）就分不清——记进 unordered，谁也不算谁的后来。只在说得准时说"在 X 改过 / 删掉了"。"""
+    archived = [r for r in reqs if r.archived]
+    if not archived:
+        return
+    times = archive_times(root)
+
+    def order(change: str) -> tuple:
+        if not change.startswith(ARCHIVE_DIR + "/"):
+            return (1, "", 0.0)  # specs/：比所有归档都新
+        name = change.split("/", 1)[1]
+        m = _DATED.match(name)
+        return (0, m.group(1) if m else "", 0.0 if times is None else times.get(name, math.inf))
+
+    versions: dict[str, dict[str, Version]] = {}  # 功能线（_norm）→ 变更 → 那一版
+    doing: dict[str, list[str]] = {}  # 功能线 → 进行中的变更里也写了它的变更名
+    for r in reqs:
+        if r.source != "openspec" or not r.line.strip():
+            continue
+        change, line = change_of(r), _norm(r.line)
+        if r.archived or change.startswith("specs/"):
+            have = versions.setdefault(line, {}).get(change)
+            if have is None or have.kind != "deleted":
+                versions[line][change] = Version(change, "deleted" if r.deletes else "changed", r, r.file)
+        else:
+            doing.setdefault(line, []).append(change)
+    for path, prefix in _openspec_files(root):
+        if not prefix.startswith(ARCHIVE_DIR + "/"):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8") if path.stat().st_size <= MAX_FILE else ""
+        except (OSError, ValueError):
+            continue
+        for title in deletion_headings(text):
+            line = _norm(title)
+            have = versions.setdefault(line, {}).get(prefix)
+            if have is None or have.kind != "deleted":
+                versions[line][prefix] = Version(prefix, "deleted", None, path.relative_to(root).as_posix())
+
+    for r in archived:
+        if not r.line.strip():
+            continue
+        line, mine = _norm(r.line), change_of(r)
+        here = order(mine)
+        ranked = sorted(versions.get(line, {}).values(), key=lambda v: (order(v.change), v.change))
+        r.unordered = [change_label(v.change) for v in ranked if v.change != mine and order(v.change) == here]
+        after = [v for v in ranked if order(v.change) > here]
+        if not after:
+            r.also_changing = list(dict.fromkeys(doing.get(line, [])))
+            continue
+        nxt = after[0]
+        top = [v for v in after if order(v.change) == order(after[-1].change)]
+        latest = top[0] if len(top) == 1 and top[0] is not nxt else None
+        diffs: list[Difference] = []
+        notes: list[str] = []
+        if nxt.kind == "changed" and nxt.req is not None:
+            if nxt.req.errors:
+                notes.append(f"后来在 {_cite(nxt.change)}改过，那一版读不懂，比不了")
+            elif not r.errors:
+                diffs = design_differences(r.items, nxt.req.items)
+                if not diffs:
+                    notes.append(f"后来在 {_cite(nxt.change)}重画过，节点没有变化（走向的变化这里不比）")
+        r.later = Later(nxt, latest, diffs, notes)
 
 
 def _load_own(root: Path) -> list[Requirement]:
@@ -508,21 +741,25 @@ def _all_items(items: list[Item]) -> list[Item]:
     return out
 
 
-def find_line(graph: ProjectGraph, name: str):
-    """需求里写的功能线 → 图上的功能线：sid、标题（含手工没改过的完整标题）、入口函数的限定名，按这个顺序找；
-    找不到、或者对上不止一条时 None。"""
+def _line_candidates(graph: ProjectGraph, name: str) -> list:
+    """需求里写的功能线 → 图上的功能线：sid、标题（含手工没改过的完整标题）、入口函数的限定名，按这个顺序找，第一种
+    有命中的那一组（可能不止一条）；都没有时空。"""
     name = name.strip()
     if not name:
-        return None
+        return []
     for pick in (lambda ln: ln.sid == name,
                  lambda ln: _norm(name) in (_norm(ln.title), _norm(ln.title_full or "")),
                  lambda ln: graph.functions[ln.root.function].qualname == name):
         hits = [ln for ln in graph.lines if pick(ln)]
-        if len(hits) == 1:
-            return hits[0]
         if hits:
-            return None
-    return None
+            return hits
+    return []
+
+
+def find_line(graph: ProjectGraph, name: str):
+    """需求里写的功能线 → 图上的功能线（_line_candidates 恰好一条时）；找不到、或者对上不止一条时 None。"""
+    hits = _line_candidates(graph, name)
+    return hits[0] if len(hits) == 1 else None
 
 
 def _line_functions(graph: ProjectGraph, line) -> list[FunctionGraph]:
@@ -607,8 +844,19 @@ def _misplaced_difference(moved: tuple[str, str], in_root: dict, designed: list[
 
 
 def compare(req: Requirement, graph: ProjectGraph) -> Comparison:
-    """需求的设计流程和图上的实现对照。req.errors 不为空时不该调用（设计读不懂，没法比）。"""
+    """需求的设计流程和图上的实现对照。req.errors 不为空时不该调用（设计读不懂，没法比）。删除块反过来：图上没有这条
+    功能线才对得上。"""
     out = Comparison()
+    if req.deletes:
+        out.deletes = True
+        hits = _line_candidates(graph, req.line)
+        if len(hits) == 1:  # 还在：指向代码里那条线（界面上能点过去）
+            out.line_sid, out.line_title = hits[0].sid, hits[0].title
+            out.differences.append(Difference("not_deleted", f"功能线「{req.line}」代码里还在（这个变更要删掉它）",
+                                              node=hits[0].sid))
+        elif hits:
+            out.differences.append(Difference("not_deleted", f"功能线「{req.line}」对上不止一条，没法核对删没删"))
+        return out
     designed = _all_items(req.items)
     for it in designed:
         if it.kind == "end":
@@ -719,7 +967,7 @@ def design_graph(reqs: list[Requirement]) -> ProjectGraph:
     functions: dict[str, FunctionGraph] = {}
     lines: list[FlowLine] = []
     for r in reqs:
-        if r.errors or not r.id:
+        if r.errors or not r.id or r.deletes:  # 删除块没有设计的流程，不画
             continue
         nodes: list[Node] = [Node("n1", "start", r.title, sid="start")]
         edges: list[Edge] = []

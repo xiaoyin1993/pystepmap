@@ -1354,6 +1354,36 @@ def test_requirements_endpoint_lists_them_with_comparison_and_a_design_graph(cli
     error_of(client.get("/api/projects/nope/requirements"), 404)
 
 
+def test_requirements_endpoint_says_which_later_change_changed_an_archived_design(client, example):
+    """已归档的需求后来被别的变更改过：later 说是哪个变更、两版差在哪（落到这一版设计图的节点上），不再和代码对照；
+    删除块：deletes、没有设计图、对照反过来。"""
+    root = example["root"]
+    own = (root / ".pystepmap" / "requirements" / "R001-账户转账.md").read_text(encoding="utf-8")
+    flow = own.split("```flow\n", 1)[1].split("```", 1)[0]
+
+    def write(change: str, text: str) -> None:
+        (root / "openspec/changes" / change).mkdir(parents=True)
+        (root / "openspec/changes" / change / "design.md").write_text(text, encoding="utf-8")
+
+    write("archive/2026-01-01-a", f"## 流程\n\n```flow\n功能线：账户转账\n{flow.replace('步骤：冻结资金', '步骤：冻结资金\n步骤：风控打分')}```\n")
+    write("archive/2026-01-02-b", f"## 流程\n\n```flow\n功能线：账户转账\n{flow}```\n")
+    write("drop", "## 删掉\n\n```flow\n功能线：账户转账\n删除\n```\n")
+    d = client.get(f"/api/projects/{example['id']}/requirements").json()
+    by = {r["id"]: r for r in d["requirements"]}
+    old, new, drop = by["archive/2026-01-01-a"], by["archive/2026-01-02-b"], by["drop"]
+    assert old["comparison"] is None and old["reachable_status"] == "已归档" and old["design_line"]
+    nxt = old["later"]["next"]
+    assert (nxt["change"], nxt["label"], nxt["kind"], nxt["id"], nxt["file"]) == (
+        "archive/2026-01-02-b", "b（2026-01-02）", "changed", "archive/2026-01-02-b", "openspec/changes/archive/2026-01-02-b/design.md")
+    assert old["later"]["latest"] is None and old["later"]["text"] == "后来在 b（2026-01-02）里改过" and old["later"]["notes"] == []
+    [diff] = old["later"]["differences"]
+    assert (diff["kind"], diff["title"], diff["type"]) == ("later_removed", "风控打分", "step")
+    assert len(diff["design_nodes"]) == 1 and diff["design_nodes"][0].startswith("step:L")
+    assert new["later"] is None and new["comparison"]["matches"] is True and new["also_changing"] == ["drop"]
+    assert (old["unordered"], old["deletes"], drop["deletes"], drop["design_line"]) == ([], False, True, None)
+    assert [x["kind"] for x in drop["comparison"]["differences"]] == ["not_deleted"] and drop["comparison"]["outcomes"] == []
+
+
 # ---------- 只跑一条功能线的测试、MCP 的开关 ----------
 
 LINE = "line:transfer_workflow.py::TransferWorkflow.run"

@@ -12,6 +12,7 @@ import argparse
 import shlex
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pystepmap.analyze import AnalysisNotes, analyze_with_notes
 from pystepmap.config import ConfigError, ProjectConfig, load_config
@@ -29,6 +30,9 @@ from pystepmap.verify import (
     read_records,
     verify,
 )
+
+if TYPE_CHECKING:
+    from pystepmap.requirements import Comparison, Requirement
 
 _LIST_LIMIT = 30  # 近似、隐式调用、强匹配的动态调用各最多列出几处（弱匹配的动态调用全部列出）
 _ENTRY_KINDS = ("route", "task", "workflow")
@@ -309,22 +313,40 @@ def _cmd_requirements(args: argparse.Namespace) -> int:
             print("  这条需求读不懂，没有对照：")
             print("\n".join(f"    {e}" for e in r.errors))
             continue
-        cmp = rq.compare(r, graph)
-        if cmp.matches:
-            print(f"  设计和实现对得上（功能线：{cmp.line_title}）")
+        if r.later is not None:  # 已归档、后来的变更又动过这条线：只说是哪个变更，不和现在的代码比
+            print(f"  {rq.later_text(r)}")
+            notes: list[str] = []
         else:
-            if r.archived:  # 已归档的是当时的设计：和现在的代码不一致照样列，不算没通过
-                print("  （已归档的变更：下面的不一致不影响退出码）")
-            else:
+            cmp = rq.compare(r, graph)
+            notes = cmp.notes
+            if not cmp.matches and not r.archived:
                 worst = max(worst, 1)
-            no_line = next((d for d in cmp.differences if d.kind == "no_line"), None)
-            if no_line is not None:  # 没有可以对照的实现：不数成"几处不一致"，设计的节点也不逐个列
-                print(f"  {no_line.text}；设计的 {len(cmp.differences) - 1} 个节点都还没有实现")
-            else:
-                print(f"  和实现有 {len(cmp.differences)} 处不一致（功能线：{cmp.line_title}）：")
-                print("\n".join(f"    {d.text}" for d in cmp.differences))
-        print("\n".join(f"  注意：{n}" for n in cmp.notes), end="\n" if cmp.notes else "")
+            _print_comparison(r, cmp)
+        if extra := [*notes, *rq.side_notes(r)]:
+            print("\n".join(f"  注意：{n}" for n in extra))
     return worst
+
+
+def _print_comparison(r: Requirement, cmp: Comparison) -> None:
+    """pystepmap requirements 里一条需求的对照结果（注意事项由调用方接着打）"""
+    from pystepmap import requirements as rq
+
+    if cmp.matches:
+        print(f"  删掉功能线「{r.line}」：代码里已经没有了" if r.deletes else f"  设计和实现对得上（功能线：{cmp.line_title}）")
+        return
+    no_line = next((d for d in cmp.differences if d.kind == "no_line"), None)
+    if r.archived:  # 已归档的最新一版：和现在的代码不一致照样列，不算没通过
+        if no_line is not None:
+            print(f"  {rq.ARCHIVED_GONE}")
+            return
+        print(f"  （已归档的最新一版：{rq.ARCHIVED_DRIFT}；不影响退出码）")
+    if r.deletes:  # 删除块：差异就是那一句（还在 / 对上不止一条）
+        print("\n".join(f"  {d.text}" for d in cmp.differences))
+    elif no_line is not None:  # 没有可以对照的实现：不数成"几处不一致"，设计的节点也不逐个列
+        print(f"  {no_line.text}；设计的 {len(cmp.differences) - 1} 个节点都还没有实现")
+    else:
+        print(f"  和实现有 {len(cmp.differences)} 处不一致（功能线：{cmp.line_title}）：")
+        print("\n".join(f"    {d.text}" for d in cmp.differences))
 
 
 def _cmd_kit(args: argparse.Namespace) -> int:

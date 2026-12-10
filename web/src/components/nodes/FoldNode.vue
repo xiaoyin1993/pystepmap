@@ -5,7 +5,7 @@
 // 里面有和对比基准比的变化时右上角写几处（state.ts 的 marks）；占位自己 overflow: hidden，角标放在外面一层。
 // 运行路径页签：里面有选中的测试走过的节点时左上角一个蓝点，没有时变暗；停点、没走到的结局在里面时红圈 / 虚线框
 // 画在占位上（runstate.ts 的 canvasRunMarks）。
-// 需求的设计图：里面有和实现对不上的节点时右上角一个红色数字（state.ts 的 reqMarks），点开看。
+// 需求的设计图：里面有和实现对不上的节点时右上角一个红色数字（state.ts 的 reqMarks），点开看；这一版后来被改过时数的是后来的变化，灰色。
 import { computed } from 'vue'
 import { NTooltip } from 'naive-ui'
 import { foldChips, foldText } from '../../graph'
@@ -101,8 +101,9 @@ const kindName = computed(() =>
     <span
       v-if="reqInside"
       class="fm-count at-corner req-count"
+      :class="{ later: reqMarks.later }"
       data-tip-skip
-      :title="`里面有 ${reqInside} 个节点和实现对不上，点开看`"
+      :title="reqMarks.later ? `里面有 ${reqInside} 个节点后来改过，点开看` : `里面有 ${reqInside} 个节点和实现对不上，点开看`"
       @click="openFold(f)"
       >{{ reqInside }}</span
     >

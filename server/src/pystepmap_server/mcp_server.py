@@ -65,7 +65,9 @@ _OPENSPEC_REQUIREMENTS = (
     "这个项目用 OpenSpec 管需求：需求、变更和任务照 OpenSpec 的流程走，不要用 save_requirement。涉及流程变化时，把改完之后"
     "的流程写成 OpenSpec 变更的 design.md 里的一个 ```flow 代码块（块里第一行 `功能线：<功能线的标题>`，写法见 "
     "save_requirement 的说明）；写好后用 get_requirement（编号就是变更名）取这份设计的流程图地址，给用户看图确认；"
-    "实现并 analyze_project 之后再用 get_requirement 把设计和实现的差异告诉用户。"
+    "实现并 analyze_project 之后再用 get_requirement 把设计和实现的差异告诉用户。改了带标记的流程代码，哪怕走向不变、"
+    "只改了某个步骤的内容或标题，也把受影响的每条功能线整条重画一块；删掉一条功能线时写一个只有两行的 flow 块"
+    "（`功能线：<标题>` 和 `删除`）。"
 )
 INSTRUCTIONS = _BASE + _OWN_REQUIREMENTS  # 不知道当前目录是什么项目时的说明
 

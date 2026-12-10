@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from pystepmap import requirements as rq
 from pystepmap.diff import diff_from_json, diff_text
 from pystepmap.model import from_json
 from pystepmap.outline import function_outline, line_mermaid, line_outline
@@ -1497,3 +1498,60 @@ def test_analyze_detail_controls_how_much_of_the_flow_change_is_spelled_out(stor
     assert "原来在「" not in changed  # 删除的节点不逐个列
     with pytest.raises(ToolError, match="detail 要是 normal、summary、full 之一"):
         t.call("analyze_project", {"detail": "tiny"})
+
+
+# ---------- 已归档的设计：后来被哪个变更改掉了 ----------
+
+def _shipped_flow(root: Path) -> str:
+    own = (root / ".pystepmap" / "requirements" / "R001-账户转账.md").read_text(encoding="utf-8")
+    return own.split("```flow\n", 1)[1].split("```", 1)[0]
+
+
+def _archive(root: Path, change: str, text: str) -> None:
+    folder = root / "openspec" / "changes" / change
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "design.md").write_text(text, encoding="utf-8")
+
+
+def test_archived_requirements_say_which_later_change_changed_or_deleted_them(example):
+    t, root, _ = example
+    flow = _shipped_flow(root)
+    _archive(root, "archive/2026-01-01-a", f"## 流程\n\n```flow\n功能线：账户转账\n{flow.replace('步骤：冻结资金\n', '')}```\n")
+    _archive(root, "archive/2026-01-02-b", f"## 流程\n\n```flow\n功能线：账户转账\n{flow}```\n")
+    _archive(root, "archive/2026-01-03-c", "### 别的线（删除）\n\n整条删掉。\n")
+    _archive(root, "archive/2026-01-01-gone", "## 流程\n\n```flow\n功能线：没有的线\n步骤：x\n结局（成功）：好\n```\n")
+    out = t.list_requirements()
+    assert "已归档的变更里的 3 条（被后来的变更改过、删掉的只说是哪个变更；每条线最新的一版和现在的代码对照）：" in out
+    assert "    后来在 b（2026-01-02）里改过（get_requirement archive/2026-01-02-b 看那一版）" in out
+    assert f"    {rq.ARCHIVED_GONE}" in out and "还没有实现" not in out
+    one = t.get_requirement(requirement="archive/2026-01-01-a")
+    assert "状态：已归档（OpenSpec 归档的变更）" in one and "后来：后来在 b（2026-01-02）里改过" in one
+    assert "- 后来加了步骤「冻结资金」" in one and "那一版：get_requirement archive/2026-01-02-b" in one
+    assert "对照：" not in one and "测试走到" not in one and "不算问题" not in one
+
+
+def test_the_newest_archived_version_that_drifted_tells_the_ai_not_to_fix_it_alone(example):
+    t, root, _ = example
+    flow = _shipped_flow(root).replace("步骤：冻结资金\n", "步骤：冻结资金\n步骤：风控打分\n")
+    _archive(root, "archive/2026-01-01-a", f"## 流程\n\n```flow\n功能线：账户转账\n{flow}```\n")
+    _archive(root, "add-x", "## 流程\n\n```flow\n功能线：账户转账\n删除\n```\n")
+    one = t.get_requirement(requirement="archive/2026-01-01-a")
+    assert f"注意：{rq.ARCHIVED_DRIFT}。把不一致告诉用户，由用户定，不要自己去改代码或改归档文件。" in one
+    assert "进行中的变更 add-x 也在改这条线" in one
+    assert f"和实现有 1 处不一致——{rq.ARCHIVED_DRIFT}" in t.list_requirements()
+
+
+def test_a_deletion_block_is_checked_by_get_requirement(example):
+    t, root, _ = example
+    _archive(root, "drop-transfer", "## 删掉\n\n```flow\n功能线：账户转账\n删除\n```\n")
+    one = t.get_requirement(requirement="drop-transfer")
+    assert "功能线「账户转账」代码里还在（这个变更要删掉它）" in one and "流程图" not in one
+    (root / "openspec/changes/drop-transfer/design.md").write_text("```flow\n功能线：没有的线\n删除\n```\n", encoding="utf-8")
+    assert "对照：功能线「没有的线」代码里已经没有了，删干净了。" in t.get_requirement(requirement="drop-transfer")
+
+
+def test_openspec_instructions_say_how_to_delete_a_line_and_to_redraw_after_any_flow_code_change():
+    from pystepmap_server.mcp_server import _OPENSPEC_REQUIREMENTS
+
+    for text in (mcp_tools.OPENSPEC_HOW, _OPENSPEC_REQUIREMENTS):
+        assert "删除" in text and "只改了某个步骤的内容或标题" in text

@@ -3,7 +3,15 @@ import { describe, expect, it } from 'vitest'
 import { parseRequirements, type Requirement } from './api'
 import { buildLineView, emptyState, expandAllState, parseProject } from './graph'
 import {
+  ARCHIVED_DRIFT,
+  ARCHIVED_GONE,
   descriptionParagraphs,
+  emptyReqMarks,
+  laterTarget,
+  reqLineAbsentNote,
+  verdictIsProblem,
+  reqCanvasNote,
+  reqDimmed,
   designLineSid,
   designOutcomeSid,
   findReq,
@@ -351,5 +359,121 @@ describe('右栏', () => {
       '要点：\n- 甲\n- 乙\n1. 丙',
     ])
     expect(descriptionParagraphs('')).toEqual([])
+  })
+})
+
+describe('已归档：后来被哪个变更改掉了', () => {
+  const missingSid = diff.comparison!.differences.find((d) => d.kind === 'missing')!.design_nodes[0]
+  const kindSid = diff.comparison!.differences.find((d) => d.kind === 'kind')!.design_nodes[0]
+  const version = (kind: 'changed' | 'deleted', id: string | null = 'archive/2026-12-10-rework-service-keys') => ({
+    change: 'archive/2026-12-10-rework-service-keys',
+    label: 'rework-service-keys（2026-12-10）',
+    kind,
+    id,
+    file: 'openspec/changes/archive/2026-12-10-rework-service-keys/design.md',
+  })
+  const deleted: Requirement = {
+    ...noLine,
+    archived: true,
+    comparison: null,
+    later: { next: version('deleted'), latest: null, text: '后来在 rework-service-keys（2026-12-10）里删掉了', differences: [], notes: [] },
+  }
+  const changed: Requirement = {
+    ...diff,
+    archived: true,
+    comparison: null,
+    later: {
+      next: version('changed'),
+      latest: null,
+      text: '后来在 rework-service-keys（2026-12-10）里改过',
+      notes: [],
+      differences: [
+        { kind: 'later_removed', text: '步骤「风控打分」后来去掉了', type: 'step', title: '风控打分', node: '', design_nodes: [missingSid] },
+        { kind: 'later_added', text: '后来加了步骤「通知」', type: 'step', title: '通知', node: '', design_nodes: [] },
+        { kind: 'later_kind', text: '结局「已转人工复核」后来改成了失败（原来是跳过）', type: 'end', title: '已转人工复核', node: '', design_nodes: [kindSid] },
+      ],
+    },
+  }
+  const archivedNoLine: Requirement = { ...noLine, archived: true }
+  const archivedDrift: Requirement = { ...diff, archived: true }
+  const still = { kind: 'not_deleted' as const, text: '功能线「账户转账」代码里还在（这个变更要删掉它）', type: '', title: '', node: TRANSFER_LINE, design_nodes: [] }
+  const dropBlock: Requirement = withComparison({ ...ok, deletes: true, design_line: null }, { line_sid: '', matches: false, differences: [still], outcomes: [] })
+  const dropped: Requirement = withComparison({ ...ok, deletes: true, design_line: null, line: '账户转账' }, { line_sid: '', matches: true, differences: [], outcomes: [] })
+
+  it('列表：删掉的、改过的灰色短标记（变更名在提示里，列表窄、变更名长会把标题挤没）；最新一版找不到功能线写"代码里没有了"（琥珀）；删除块还在时"代码里还在"', () => {
+    expect(listMark(deleted)).toEqual({ text: '后来删了', tone: 'muted', tip: deleted.later!.text })
+    expect(listMark(changed)).toEqual({ text: '后来改过', tone: 'muted', tip: changed.later!.text })
+    expect(listMark(archivedNoLine)).toEqual({ text: '代码里没有了', tone: 'warn', tip: ARCHIVED_GONE })
+    expect(listMark(dropBlock)).toEqual({ text: '代码里还在', tone: 'warn', tip: still.text })
+    expect(listMark(dropped)).toBeNull()
+    expect(listMark({ ...bad, later: deleted.later })?.text).toBe('读不懂')
+  })
+
+  it('结论：有后来的用那一句（灰）；最新一版不一致时带 ARCHIVED_DRIFT；删除块删干净了是绿', () => {
+    expect(reqVerdict(deleted)).toEqual({ tone: 'muted', text: deleted.later!.text })
+    expect(reqVerdict(archivedDrift)).toEqual({ tone: 'warn', text: `和实现有 ${diff.comparison!.differences.length} 处不一致：${ARCHIVED_DRIFT}` })
+    expect(reqVerdict(archivedNoLine)).toEqual({ tone: 'warn', text: ARCHIVED_GONE })
+    expect(reqVerdict(dropped)).toEqual({ tone: 'ok', text: '删掉功能线「账户转账」：代码里已经没有了' })
+    expect(reqVerdict(dropBlock)).toEqual({ tone: 'warn', text: still.text })
+  })
+
+  it('差异列表换成后来的变化；画布只标后来去掉的、改了分类的；删掉的和找不到功能线的整张变灰、不标', () => {
+    expect(reqDiffRows(changed).map((d) => [d.name, d.design, d.impl])).toEqual([
+      ['去掉了', [missingSid], ''],
+      ['加了', [], ''],
+      ['分类', [kindSid], ''],
+    ])
+    expect(reqDiffRows(dropBlock).map((d) => d.name)).toEqual(['还在'])
+    const marks = reqViewMarks(designView(changed), changed)
+    expect([...marks.nodes.values()].map((m) => [m.kinds, m.label])).toEqual([
+      [['later_removed'], '后来去掉了'],
+      [['later_kind'], '后来改了分类'],
+    ])
+    expect(reqViewMarks(designView(archivedNoLine), archivedNoLine).nodes.size).toBe(0)
+    expect(reqViewMarks(designView(noLine), noLine).nodes.size).toBeGreaterThan(0)
+    expect([reqDimmed(deleted), reqDimmed(archivedNoLine), reqDimmed(changed), reqDimmed(noLine), reqDimmed(null)]).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ])
+  })
+
+  it('画布上的提示：删除块没有设计图也不算读不懂；读不懂的照旧', () => {
+    expect(reqCanvasNote(dropBlock, graph)).toBe('deletes')
+    expect(reqCanvasNote(bad, graph)).toBe('unreadable')
+    expect(reqCanvasNote(ok, graph)).toBeNull()
+    expect(reqCanvasNote(null, graph)).toBeNull()
+  })
+
+  it('跳到后来那一版', () => {
+    expect(laterTarget(data.requirements, { ...version('changed'), id: diff.id })).toBe(diff)
+    expect(laterTarget(data.requirements, version('deleted', null))).toBeNull()
+    expect(laterTarget(data.requirements, null)).toBeNull()
+  })
+
+  it('画布标题上功能线不在图上时：删除块说"代码里已经没有了"，已归档的说"现在的代码里没有了"，别的照旧"图上还没有"', () => {
+    expect(reqLineAbsentNote(dropped)).toBe('（代码里已经没有了）')
+    expect(reqLineAbsentNote(archivedNoLine)).toBe('（现在的代码里没有了）')
+    expect(reqLineAbsentNote(noLine)).toBe('（图上还没有）')
+  })
+
+  it('标记来自后来的变化时 later 为真（折叠的分支上的数字用灰色，不说和实现对不上）', () => {
+    expect(reqViewMarks(designView(changed), changed).later).toBe(true)
+    expect(reqViewMarks(designView(noLine), noLine).later).toBe(false)
+    expect(emptyReqMarks().later).toBe(false)
+  })
+
+  it('删除块的画布：结论是后来改过、删掉了（灰）时不用红字；还在时才算问题', () => {
+    expect(verdictIsProblem(reqVerdict({ ...dropBlock, later: deleted.later }))).toBe(false)
+    expect(verdictIsProblem(reqVerdict(dropped))).toBe(false)
+    expect(verdictIsProblem(reqVerdict(dropBlock))).toBe(true)
+    expect(verdictIsProblem(reqVerdict(bad))).toBe(true)
+  })
+
+  it('旧版后端没有 later、deletes、unordered、also_changing：照原来显示', () => {
+    expect([ok.later, ok.deletes, ok.unordered, ok.also_changing]).toEqual([null, false, [], []])
+    expect(listMark(noLine)?.text).toBe('找不到功能线')
   })
 })
