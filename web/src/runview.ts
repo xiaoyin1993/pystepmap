@@ -448,13 +448,15 @@ export function referenceSeconds(runs: RunInfo[], scope: LaunchScope | null): nu
 /**
  * 还要多久（秒）。p：已跑完几个、一共几个；t：测试命令已经跑了几秒；L：上次的用时。f = done / collected；
  * R1 = max(L·(1−f), L−t)（按上次；一个都还没跑完时没有进度可言，只按时间 L−t）；R2 = t·(1−f)/f（按这次的速度）；
- * 两个都有时按进度加权 (1−f)·R1 + f·R2；没有上次时跑了至少 3 个、5% 才用 R2；一共几个不知道、t 不知道时 null。不说负数
+ * 两个都有时按进度加权 (1−f)·R1 + f·R2；没有上次时跑了至少 3 个、5% 才用 R2；一共几个不知道、t 不知道时 null；
+ * 一个都还没跑完、已经用了不比上次短的时间时也是 null（没有进度可言，说"快好了"会误导）。不说负数
  */
 export function estimateRemaining(p: { done: number; collected: number | null }, t: number | null, L: number | null): number | null {
   if (p.collected === null || p.collected <= 0 || t === null) return null
   const f = Math.max(0, Math.min(1, p.done / p.collected))
   const r2 = p.done >= 1 && f > 0 ? (t * (1 - f)) / f : null
   if (L !== null) {
+    if (p.done === 0 && t >= L) return null
     const r1 = p.done === 0 ? L - t : Math.max(L * (1 - f), L - t)
     return Math.max(0, r2 === null ? r1 : (1 - f) * r1 + f * r2)
   }

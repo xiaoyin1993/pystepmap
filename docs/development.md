@@ -30,9 +30,12 @@ uv run pystepmap serve
 需要 Python 3.12 及以上和 [uv](https://docs.astral.sh/uv/)。在仓库根目录：
 
 ```bash
-uv sync          # 建 .venv，装好 core、pystepkit 和开发依赖
-uv run pytest -q # 跑 pystepmap 自己的测试
+uv sync                  # 建 .venv，装好 core、pystepkit 和开发依赖
+uv run pytest -q -n auto # 跑 pystepmap 自己的全部测试：多进程（pytest-xdist），约 1 分钟，一个进程要近 4 分钟
 ```
+
+`-n auto` 没有写进 pytest 配置的 `addopts`：只跑一个文件、一个测试时起几个工作进程反而多花几秒，`--pdb` 也不能和多进程
+一起用。
 
 ## 开发模式（改前端时）
 

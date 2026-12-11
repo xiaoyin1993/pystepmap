@@ -684,7 +684,10 @@ describe('运行的范围：全量 / 只跑一条线的测试', () => {
     expect(estimateRemaining({ done: 10, collected: 100 }, 10, null)).toBeCloseTo(90)
     expect(estimateRemaining({ done: 10, collected: null }, 10, 300)).toBeNull()
     expect(estimateRemaining({ done: 10, collected: 100 }, null, 300)).toBeNull()
-    expect(estimateRemaining({ done: 0, collected: 100 }, 400, 300)).toBe(0)  // 比上次已经慢了：不说负数
+    // 一个都还没跑完、已经比上次用的时间长：没有进度可言，估不出来（不说"快好了"）
+    expect(estimateRemaining({ done: 0, collected: 100 }, 400, 300)).toBeNull()
+    expect(estimateRemaining({ done: 0, collected: 100 }, 300, 300)).toBeNull()
+    expect(estimateRemaining({ done: 1, collected: 100 }, 400, 300)).toBeGreaterThan(0)  // 跑完了几个：照样估
     expect(remainingText(5)).toBe('快好了')
     expect(remainingText(44)).toBe('约还要 40 秒')
     expect(remainingText(185)).toBe('约还要 3 分')

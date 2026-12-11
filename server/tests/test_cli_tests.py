@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -16,7 +17,13 @@ import pytest
 from pystepmap_server import runner
 from pystepmap_server.clitests import command_of, main
 from pystepmap_server.flows import add_project
-from pystepmap_server.locks import holder, try_lock_project, unlock_project
+from pystepmap_server.locks import (
+    clear_holder,
+    holder,
+    try_lock_project,
+    unlock_project,
+    write_holder,
+)
 from pystepmap_server.store import Store
 from test_merged import EXTRA, EXTRA_TEST
 
@@ -173,6 +180,58 @@ def test_busy_project_runs_without_recording(project, store, home, capfd):
     assert code == 0 and "1 passed" in out
     assert ours(out) == ["pystepmap：平台或 MCP 正在分析或跑这个项目的测试，这次没有记录"]
     assert store.list_runs(pid) == []
+
+
+def test_project_held_by_another_terminal_says_so(project, store, home, capfd):
+    """拿着锁的是另一个终端里的 pystepmap test（留了话、进程还在）：说是另一个终端在跑，不说"平台或 MCP"。"""
+    _root, pid = project
+    fd = try_lock_project(home, pid)
+    write_holder(home, pid, "cli_tests")
+    try:
+        code = main(["--", EXTRA_ONLY])
+    finally:
+        clear_holder(home, pid)
+        unlock_project(fd)
+    out = capfd.readouterr().out
+    assert code == 0 and "1 passed" in out
+    assert ours(out) == ["pystepmap：另一个终端正在用 pystepmap test 跑这个项目的测试，这次没有记录"]
+    assert store.list_runs(pid) == []
+
+
+def test_ctrl_c_while_running_plainly_waits_for_the_command_to_clean_up(tmp_path):
+    """不记录地照跑（这里是没用过平台）时 Ctrl+C：终端把中断发给整个前台进程组，命令自己也收到了；等它收完尾自己退出
+    （pytest 要跑 fixture 的 teardown），不在 0.25 秒后杀掉它。退出码 130，照样说一行为什么没记录。"""
+    ready, cleaned = tmp_path / "ready", tmp_path / "cleaned"
+    child = ("import pathlib, signal, sys, time\n"
+             "hit = []\n"
+             "signal.signal(signal.SIGINT, lambda *_: hit.append(1))\n"
+             f"pathlib.Path({str(ready)!r}).write_text('')\n"
+             "while not hit:\n"
+             "    time.sleep(0.05)\n"
+             "time.sleep(1.5)\n"
+             f"pathlib.Path({str(cleaned)!r}).write_text('')\n"
+             "sys.exit(2)\n")
+    code = ("import sys\n"
+            "from pystepmap_server.clitests import main\n"
+            f"sys.exit(main(['--', {sys.executable!r}, '-c', {child!r}]))\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYSTEPMAP_", "PYTEST_"))}
+    env["PYSTEPMAP_HOME"] = str(tmp_path / "home")  # 没有库：照跑
+    proc = subprocess.Popen([sys.executable, "-c", code], cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready.exists()
+        os.killpg(proc.pid, signal.SIGINT)  # 像终端里的 Ctrl+C：整个进程组都收到
+        out, _ = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+    assert cleaned.exists(), out
+    assert proc.returncode == 130
+    assert "pystepmap：这个目录不在平台的项目里" in out and "这次没有记录" in out
 
 
 def test_pythonpath_override_runs_without_recording(project, store, capfd):

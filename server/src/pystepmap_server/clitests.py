@@ -32,6 +32,7 @@ USAGE = ("用法：pystepmap test [--project <名字或 id>] -- <测试命令…
          "  要 && 或设 PYTHONPATH 时整条用单引号括起来：pystepmap test -- 'PYTHONPATH=src:$PYTHONPATH pytest -q'")
 NOT_IN_PROJECT = "这个目录不在平台的项目里（用 MCP 的 analyze_project 添加）"
 BUSY = "平台或 MCP 正在分析或跑这个项目的测试"
+BUSY_CLI = "另一个终端正在用 pystepmap test 跑这个项目的测试"
 HIDES_PLUGIN = ("命令里给 PYTHONPATH 赋了值、没接上原来的，挡住了记录插件；要记录就写成 "
                 "pystepmap test -- 'PYTHONPATH=src:$PYTHONPATH …'")
 PLUGIN_IMPORT = "记录插件没挂上（被测项目的 Python 低于 3.12？），不带它重跑一遍"
@@ -72,16 +73,23 @@ def _exit_code(code: int | None) -> int:
 
 
 def _run_plain(command: str, cwd: str, reason: str) -> int:
-    """不记录地照跑：继承标准输入输出，跑完再说一行为什么没记录（单写 | tail 时也看得到），返回命令的退出码。"""
+    """不记录地照跑：继承标准输入输出，跑完再说一行为什么没记录（单写 | tail 时也看得到），返回命令的退出码；被 Ctrl+C
+    中断过时 130。Ctrl+C 时终端把中断发给了整个前台进程组，命令自己也收到了：等它收完尾自己退出（pytest 要跑 fixture
+    的 teardown），不像 subprocess.call 那样 0.25 秒后杀掉它。"""
     try:
-        code = subprocess.call(["/bin/sh", "-c", command], cwd=cwd)
-    except KeyboardInterrupt:
-        code = 130
+        proc = subprocess.Popen(["/bin/sh", "-c", command], cwd=cwd)
     except OSError as e:
         _say(f"命令没能启动：{getattr(e, 'strerror', None) or e}")
         return 127
+    interrupted = False
+    while True:
+        try:
+            code = proc.wait()
+            break
+        except KeyboardInterrupt:
+            interrupted = True
     _say(f"{reason}，这次没有记录")
-    return _exit_code(code)
+    return 130 if interrupted else _exit_code(code)
 
 
 def _find_project(store: Store, ref: str | None, cwd: str) -> tuple[dict | None, str]:
@@ -134,7 +142,7 @@ def main(argv: list[str]) -> int:
 
 def _record(store: Store, home: Path, project: dict, command: str, cwd: str) -> int:
     """在线程里跑 run_cli_tests，主线程等（Ctrl+C 置位 cancel 接着等），按结果打汇总或照跑。"""
-    from .locks import clear_holder
+    from .locks import clear_holder, holder
     from .testflows import run_cli_tests
 
     cancel = threading.Event()
@@ -194,7 +202,9 @@ def _record(store: Store, home: Path, project: dict, command: str, cwd: str) -> 
     if "exit_code" in result:  # 命令跑完了，存的时候出错
         _say(f"测试跑完了，但没记下来（{result['reason']}）")
         return _exit_code(result["exit_code"])
-    return _run_plain(command, cwd, {"busy": BUSY, "hides_plugin": HIDES_PLUGIN}.get(code, result["reason"]))
+    if code == "busy":
+        return _run_plain(command, cwd, BUSY_CLI if holder(home, project["id"]) == "cli_tests" else BUSY)
+    return _run_plain(command, cwd, {"hides_plugin": HIDES_PLUGIN}.get(code, result["reason"]))
 
 
 def summary_lines(store: Store, project: dict, run_id: int) -> list[str]:

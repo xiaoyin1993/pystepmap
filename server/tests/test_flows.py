@@ -1569,10 +1569,10 @@ def test_removing_a_project_whose_lock_is_held_keeps_the_lock_file(store, shop):
 
 def test_pystepmap_mcp_and_the_analysis_worker_never_load_the_test_runner(tmp_path):
     """分析（只读）和运行项目测试（执行项目代码）按导入分开。真的走一遍两个入口，之后 sys.modules 里都没有 runner、
-    testflows、运行中的进度（live、core 的 progress）（也没有平台接口 app、api）：pystepmap mcp（pystepmap.cli.main(["mcp"])，标准输入是空的、服务马上结束）和分析
+    testflows、运行中的进度（live、core 的 progress）、命令行的 pystepmap test（clitests）（也没有平台接口 app、api）：pystepmap mcp（pystepmap.cli.main(["mcp"])，标准输入是空的、服务马上结束）和分析
     子进程（python -E -P 跑 pystepmap_server.worker，分析、检查一个小项目）。只有平台接口（api.py）导入运行测试的代码。"""
     watched = ["pystepmap_server.runner", "pystepmap_server.testflows", "pystepmap_server.live", "pystepmap.progress",
-               "pystepmap_server.app", "pystepmap_server.api"]
+               "pystepmap_server.app", "pystepmap_server.api", "pystepmap_server.clitests"]
     out = tmp_path / "mcp.json"
     code = ("import json, sys\n"
             "from pystepmap.cli import main\n"

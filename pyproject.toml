@@ -5,7 +5,7 @@ requires-python = ">=3.12"
 license = "MIT"
 
 [dependency-groups]
-dev = ["pytest", "ruff", "httpx2", "pystepmap-core", "pystepkit", "pystepmap"]
+dev = ["pytest", "pytest-xdist", "ruff", "httpx2", "pystepmap-core", "pystepkit", "pystepmap"]
 
 [tool.uv]
 package = false
