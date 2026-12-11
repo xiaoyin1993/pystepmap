@@ -267,6 +267,35 @@ def test_environment_without_earlier_values(root, home, monkeypatch):
     assert env["PYTEST_ADDOPTS"] == "-p pystepmap_trace_plugin -p no:cacheprovider"
 
 
+def test_echo_gets_every_byte_and_the_tail_still_fills(root, home):
+    """echo 给出时，读到的每一块原样写进去（不按行、不截断，没有换行的最后一段也在）；输出末尾照常。"""
+    import io
+
+    echo = io.BytesIO()
+    r = run(root, home, "printf 'a\\nb'; printf '%05000d' 0", echo=echo)
+    assert echo.getvalue() == b"a\nb" + b"0" * 5000
+    assert r.tail[0] == "a" and r.tail[1].startswith("b000")
+
+
+def test_keep_caches_leaves_the_cache_provider_on(root, home, monkeypatch):
+    """keep_caches：PYTEST_ADDOPTS 只加插件，不关缓存（--lf 要用）；不设 PYTHONDONTWRITEBYTECODE。"""
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    env = env_of(run(root, home, "env", keep_caches=True).tail)
+    assert env["PYTEST_ADDOPTS"] == "-p pystepmap_trace_plugin" and "PYTHONDONTWRITEBYTECODE" not in env
+    assert "PYSTEPMAP_QUIET" not in env
+
+
+def test_quiet_sets_the_env(root, home, monkeypatch):
+    monkeypatch.delenv("PYSTEPMAP_QUIET", raising=False)
+    assert env_of(run(root, home, "env", quiet=True).tail)["PYSTEPMAP_QUIET"] == "1"
+
+
+def test_an_endless_timeout_is_allowed(root, home):
+    r = run(root, home, "echo hi", timeout=float("inf"))
+    assert (r.status, r.exit_code, r.tail) == ("finished", 0, ["hi"])
+
+
 def test_the_command_gets_no_stdin(root, home):
     r = run(root, home, "cat; echo end")
     assert (r.status, r.exit_code, r.tail) == ("finished", 0, ["end"])
@@ -375,6 +404,31 @@ def test_launch_waits_until_the_run_is_announced(home):
         time.sleep(0.01)
     assert runner.running(home, "p1") is None and runner.cancel_run(home, "p1") is None
     assert runner.last_failure(home, "p1") is None  # 存了一次运行（run_id）：不算失败
+
+
+def test_running_reports_seconds_since_testing_started(home):
+    """阶段是 testing 时 running 带上进入 testing 以来的秒数（保留 1 位）；别的阶段为 None。"""
+    entered, done = threading.Event(), threading.Event()
+
+    def target(cancel):
+        runner.announce(home, "pt")
+        entered.wait(5)
+        runner.set_phase(home, "pt", "testing")
+        done.wait(5)
+        return {"kind": "ok", "title": "t", "run_id": 1}
+
+    assert runner.launch(home, "pt", target) is None
+    assert runner.running(home, "pt")["testing_seconds"] is None
+    entered.set()
+    deadline = time.monotonic() + 5
+    while runner.running(home, "pt")["phase"] != "testing" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.25)
+    now = runner.running(home, "pt")
+    assert now["testing_seconds"] >= 0.2 and now["testing_seconds"] <= now["seconds"]
+    done.set()
+    while runner.running(home, "pt") is not None and time.monotonic() < deadline:
+        time.sleep(0.01)
 
 
 def test_launch_returns_an_early_ending_and_remembers_late_failures(home):

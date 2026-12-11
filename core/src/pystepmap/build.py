@@ -385,10 +385,15 @@ def _code_label(text: str) -> tuple[str, str]:
     return cut(s, COND_LIMIT), (cut(s, FULL_LIMIT) if len(s) > COND_LIMIT else "")
 
 
+def _always_true(test: ast.expr) -> bool:
+    """while 的条件是恒为真的常量（True、非零的数、非空的字符串）：只认字面量，不做常量传播。"""
+    return isinstance(test, ast.Constant) and bool(test.value)
+
+
 def _redirect(outs: list[_Out], kind: EdgeKind) -> list[_Out]:
     """把出边改成 kind（break / loop_back / finally / raise），原来的"是 / 否"写进 label（case 连线的 label 本来就是
     模式，照旧，label_full 也照旧）。branch 不变；改成 raise 时清空：异常连线不是分支。异常连线（raise）保持原样；
-    改成其他类型时内层循环的 loop_exit 也保持原样：每个循环节点都要有自己的 loop_exit。"""
+    改成其他类型时内层循环的 loop_exit 也保持原样：每个循环节点都要有自己的 loop_exit（条件恒为真的 while 没有）。"""
     keep = ("raise",) if kind == "raise" else ("raise", "loop_exit")
     return [o if o.kind in keep else replace(o, kind=kind, label=_join_label(o.label, _BRANCH_LABELS.get(o.kind, "")),
                                              branch="" if kind == "raise" else o.branch)
@@ -791,7 +796,8 @@ class _Builder:
 
     def _emit_loop(self, lp: _Loop, pending: list[_Out]) -> list[_Out]:
         """循环节点 → 循环体（loop_each）；循环体的正常出口回到循环节点（loop_back）；循环节点的 loop_exit
-        接 else 体，break 的出边越过 else 接到循环之后。"""
+        接 else 体，break 的出边越过 else 接到循环之后。条件恒为真的 while（while True、while 1）没有 loop_exit：
+        它只从 break 出去（或者 return / raise），else 体和"执行到函数末尾"都走不到，不画。"""
         st = lp.stmt
         head = _loop_head(self.lines, st)
         last = st.test if isinstance(st, ast.While) else st.iter
@@ -802,6 +808,8 @@ class _Builder:
         body_out = self._emit(lp.body, [_Out(nid, "loop_each")])
         ctx = self._loops.pop()
         self._connect(_redirect(body_out, "loop_back"), nid)
+        if isinstance(st, ast.While) and _always_true(st.test):  # 只从 break 出去：没有 loop_exit，else 体走不到
+            return ctx.breaks
         return self._emit(lp.orelse, [_Out(nid, "loop_exit")]) + ctx.breaks
 
     def _jump(self, it: _Break | _Continue, pending: list[_Out]) -> list[_Out]:

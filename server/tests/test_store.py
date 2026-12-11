@@ -501,6 +501,18 @@ def test_prune_runs_keeps_the_latest(store):
     assert store.prune_runs(a, keep=5) == 0 and len(store.list_runs(b)) == 1
 
 
+def test_prune_never_drops_the_latest_full_run_with_paths(store):
+    """全量的运行里没有路径的（取消、没收到记录、只收集不运行）再多，也不把最近一次有路径的全量挤掉：合起来看的底、
+    单条线要跑哪些测试都靠它。"""
+    pid, _ = store.add_project(name="p", root="/p", config={}, analysis=analysis())
+    anchor = store.add_run(pid, new_run())
+    for _ in range(5):
+        store.add_run(pid, new_run(status="error", paths=None))
+    store.prune_runs(pid, keep=5)
+    assert store.latest_full_run(pid)["id"] == anchor
+    assert len(store.list_runs(pid)) == 5
+
+
 def test_listing_runs_does_not_read_the_paths(store, monkeypatch):
     """列运行、取一次运行的信息不读 paths_gz（可能几 MB）：查询里不出现这一列。"""
     pid, _ = store.add_project(name="p", root="/p", config={}, analysis=analysis())
@@ -1140,6 +1152,48 @@ def test_scoped_runs_are_stored_and_pruned_apart_from_full_runs(store):
     assert store.get_project(pid)["mcp_tests"] is True
     with pytest.raises(ProjectMissingError):
         store.set_mcp_tests("nope", True)
+
+
+def _add(store, pid: str, scope: dict | None = None, paths: bool = True) -> int:
+    return store.add_run(pid, NewRun(analysis_id=None, started_at="t0", finished_at="t1", command="pytest", status="ok",
+                                     exit_code=0, summary={}, tests=[] if paths else None,
+                                     paths={"tests": {}} if paths else None, scope=scope))
+
+
+CLI = {"kind": "cli"}
+LINE = {"line": "line:a.py::f", "line_title": "下单", "tests": 3, "base_run": 1}
+
+
+def test_prune_keeps_cli_runs_after_the_latest_full_run(store):
+    """命令行的部分运行：最近一次有路径的全量运行之后的留最新 keep_cli 次，之前的留最新 keep 次；全量、单条线的照旧
+    各留 keep 次。"""
+    pid, _ = store.add_project(name="p", root="/p-cli", config={}, analysis=analysis())
+    a = _add(store, pid)
+    before = [_add(store, pid, CLI) for _ in range(7)]
+    b = _add(store, pid)
+    after = [_add(store, pid, CLI) for _ in range(60)]
+    lines = [_add(store, pid, LINE) for _ in range(7)]
+    assert store.prune_runs(pid, keep=5, keep_cli=50) == 2 + 10 + 2
+    assert {r["id"] for r in store.list_runs(pid)} == {a, b} | set(before[-5:]) | set(after[-50:]) | set(lines[-5:])
+    assert store.prune_runs(pid, keep=5, keep_cli=50) == 0
+
+
+def test_cli_runs_without_any_full_run_all_count_as_after_it(store):
+    pid, _ = store.add_project(name="p", root="/p-cli2", config={}, analysis=analysis())
+    runs = [_add(store, pid, CLI) for _ in range(8)]
+    assert store.prune_runs(pid, keep=2, keep_cli=6) == 2
+    assert [r["id"] for r in store.list_runs(pid)] == list(reversed(runs[2:]))
+
+
+def test_runs_with_paths_after(store):
+    """有路径、id 大于 after_id 的运行（None：全部），新的在前；没跑完的（没有路径）不算。"""
+    pid, _ = store.add_project(name="p", root="/p-after", config={}, analysis=analysis())
+    a = _add(store, pid)
+    _add(store, pid, CLI, paths=False)
+    c1, c2 = _add(store, pid, CLI), _add(store, pid, LINE)
+    assert [r["id"] for r in store.runs_with_paths_after(pid, a)] == [c2, c1]
+    assert [r["id"] for r in store.runs_with_paths_after(pid, None)] == [c2, c1, a]
+    assert store.runs_with_paths_after(pid, c2) == [] and store.runs_with_paths_after("nope", None) == []
 
 
 def test_marking_as_seen_keeps_a_review_record_of_that_diff(store, monkeypatch):

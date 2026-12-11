@@ -15,6 +15,9 @@ TraceProgress(path).poll()：每次只读上次之后新追加的字节（一次
 - 执行记录 {"fn", "lines", "n"}：这个函数执行了几次（n 相加）、执行过的行号（lines 的并集）。给了 functions（图里的
   函数 key）时只留其中的。
 
+read_selection(path) / read_unsupported(path)：测试跑完后读一遍整个文件，取插件在 pytest 结束时写的
+{"selection": …}（这次有没有缩小范围、有没有跑到最后）和没有 sys.monitoring 时写的 {"unsupported": …}。
+
 只留标识（测试 id、函数 key）、计数、行号、秒数、结果种类；异常类型名、调用、耗时、别的字段都不留。内存跟着图走
 （每个函数一个行号集合，执行再多次也不变大），不跟着记录文件的大小走。不是线程安全的：调用的一方加锁。
 """
@@ -25,7 +28,7 @@ import json
 import math
 import os
 from collections import deque
-from collections.abc import Container
+from collections.abc import Container, Iterator
 from pathlib import Path
 
 RECENT = 8  # 最近跑完的测试留几个
@@ -172,3 +175,48 @@ class TraceProgress:
         else:
             self._running.pop(test, None)
         self._recent.appendleft({"test": test, "outcome": outcome, "seconds": seconds})
+
+
+def read_selection(path: str | os.PathLike) -> dict | None:
+    """记录文件里 {"selection": {"narrowed", "complete"}} 行合起来（xdist 等可能有几行）：narrowed 取并集（按出现的
+    先后），complete 要每一行都为真。没有这种行（插件没写、文件不在）时 None。字段不对的行跳过。"""
+    narrowed: list[str] = []
+    complete, found = True, False
+    for rec in _records_with(path, b'"selection"'):
+        sel = rec.get("selection")
+        if not isinstance(sel, dict):
+            continue
+        reasons, done = sel.get("narrowed"), sel.get("complete")
+        if not (isinstance(reasons, list) and all(isinstance(r, str) for r in reasons) and isinstance(done, bool)):
+            continue
+        found = True
+        narrowed += [r for r in reasons if r not in narrowed]
+        complete = complete and done
+    return {"narrowed": narrowed, "complete": complete} if found else None
+
+
+def read_unsupported(path: str | os.PathLike) -> str | None:
+    """被测项目的 Python 没有 sys.monitoring 时插件写的那一行（"python 3.11"）；没有时 None。"""
+    for rec in _records_with(path, b'"unsupported"'):
+        value = rec.get("unsupported")
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def _records_with(path: str | os.PathLike, needle: bytes) -> Iterator[dict]:
+    """逐行读，只解析含 needle 的行；坏行跳过，文件不在时什么都没有。"""
+    try:
+        f = open(path, "rb")  # noqa: SIM115 —— 下面的 with 关
+    except OSError:
+        return
+    with f:
+        for raw in f:
+            if needle not in raw:
+                continue
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(rec, dict):
+                yield rec

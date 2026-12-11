@@ -186,6 +186,24 @@ export const whileRaiseFn = fn(
 )
 export const whileRaiseProject = project([whileRaiseFn], [line(task(WHILE_RAISE), [whileRaiseFn])])
 
+/** endless：恒为真的 while 没有 loop_exit（引擎不画走不到的"循环结束"和"执行到函数末尾"），只有每一项和回边。 */
+export const ENDLESS = 'a.py::spin@1'
+export const endlessFn = fn(
+  ENDLESS,
+  [
+    ['n1', 'start', 'spin'],
+    ['n2', 'loop', 'while True', { subtitle: 'while True' }],
+    ['n3', 'step', 'work', { subtitle: 'work' }],
+    uncaught('n4'),
+  ],
+  [
+    ['n1', 'n2', 'next'],
+    ['n2', 'n3', 'loop_each'],
+    ['n3', 'n2', 'loop_back'],
+  ],
+)
+export const endlessProject = project([endlessFn], [line(task(ENDLESS), [endlessFn])])
+
 /**
  * retry：for 循环的"每一项"、"循环结束"和落到异常处理的 raise 三条出边，ELK 把它们按节点宽度均匀排开、间距不到
  * 40 像素，中间那条的标签哪一侧都放不下（不加宽循环节点时"循环结束"被"每一项"穿过、"每一项"被 raise 穿过）。

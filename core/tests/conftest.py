@@ -137,8 +137,9 @@ def run_traced(tmp_path: Path, files: dict[str, str], test_src: str, *, active: 
 
 
 def is_progress(rec: dict) -> bool:
-    """进度行：收集完的 {"collected": N}、测试开始时的 {"start": 测试 id}、挑选的 {"only": N, "kept": K}。"""
-    return set(rec) in ({"collected"}, {"start"}, {"only", "kept"})
+    """进度行：收集完的 {"collected": N}、测试开始时的 {"start": 测试 id}、挑选的 {"only": N, "kept": K}，以及 pytest
+    结束时的 {"selection": …}。"""
+    return set(rec) in ({"collected"}, {"start"}, {"only", "kept"}, {"selection"})
 
 
 def recs_of(recs: list[dict], qualname: str) -> list[dict]:

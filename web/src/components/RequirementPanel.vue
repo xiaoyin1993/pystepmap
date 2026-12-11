@@ -47,7 +47,7 @@ const implLine = computed(() => {
   const sid = r.value?.comparison?.line_sid ?? ''
   return sid && displayBySid.value.has(sid) ? sid : ''
 })
-const run = computed(() => reqData.value?.run ?? null)
+const basis = computed(() => reqData.value?.basis ?? null)
 
 /** 后来那一版、最新一版：能在列表里找到时可以点过去；找不到时只写文件 */
 const laterLinks = computed(() => {
@@ -175,7 +175,7 @@ watch(
               <span v-if="o.text" class="rq-cov" :class="`rq-cov-${o.tone}`">{{ o.text }}</span>
             </li>
           </ul>
-          <p v-if="run !== null" class="d-dim rq-run">按第 {{ run }} 次测试运行算</p>
+          <p v-if="basis !== null" class="d-dim rq-run">测试情况按{{ basis }}算</p>
         </section>
 
         <section class="d-sec">

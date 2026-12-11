@@ -22,7 +22,7 @@ from pystepmap.diff import diff_from_json, diff_text
 from pystepmap.model import from_json
 from pystepmap.outline import function_outline, line_mermaid, line_outline
 from pystepmap.query import find_by_location
-from pystepmap_server import flows, mcp_tools, procinfo, testflows, worker
+from pystepmap_server import flows, mcp_tools, merged, procinfo, testflows, worker
 from pystepmap_server.flows import acknowledge_changes, reanalyze_project
 from pystepmap_server.locks import try_lock_project, unlock_project
 from pystepmap_server.mcp_tools import (
@@ -747,6 +747,22 @@ def test_analyze_while_another_process_analyzes(tools, store):
     assert "正在跑测试" not in tools.list_projects()
 
 
+def test_analyze_while_pystepmap_test_runs(tools, store):
+    """拿着项目锁的是终端里的 pystepmap test（它留了话）：说测试正在终端里跑，不说"平台界面上点的"。"""
+    from pystepmap_server.locks import clear_holder, write_holder
+
+    home, p = store.path.parent, pid(store)
+    fd = try_lock_project(home, p)
+    write_holder(home, p, "cli_tests")
+    try:
+        with pytest.raises(ToolError, match="测试正在终端里跑（pystepmap test），跑完再分析"):
+            tools.analyze_project()
+        assert "测试正在终端里跑（pystepmap test）" in tools.list_projects()
+    finally:
+        clear_holder(home, p)
+        unlock_project(fd)
+
+
 def test_diff_flows_with_changes_outside_any_line(tools, store, shop):
     p = shop / "app" / "lib.py"
     p.write_text(p.read_text(encoding="utf-8").replace("    if x:\n", "    if x > 1:\n"), encoding="utf-8")
@@ -969,7 +985,7 @@ def test_long_outputs_are_cut_with_a_hint(tmp_path, store):
 # 运行测试只能在平台界面上点：这里直接调用流程（testflows.run_project_tests）在 tmp_path 里转账示例的副本上真的跑 pytest
 
 PYTEST = f"{shlex.quote(sys.executable)} -m pytest tests -q"
-NEVER_RAN = "还没有在平台上运行过测试（运行测试只能在平台界面上点）"
+NEVER_RAN = "还没有运行过测试（在平台界面上运行全部测试，或在终端用 pystepmap test 跑）"
 
 
 def test_only_run_line_tests_can_ask_for_a_run_and_nothing_here_executes_tests():
@@ -1094,6 +1110,7 @@ def test_outcomes_written_after_the_run_are_not_called_uncovered(example, store)
     # 运行时那次分析没了（旧版留下的数据）：分不出来，照旧都算没走到，警告里说明
     with store._write() as con:
         con.execute("DELETE FROM analyses WHERE id = ?", (run["analysis_id"],))
+    merged._cache.clear()  # 合好的结果按进程缓存：这里绕过 Store 直接删了分析，缓存不知道
     out = Tools(store, cwd=root).uncovered_outcomes()
     assert "那次分析的图已经清理掉了" in out.split("\n", 1)[0]
     assert "功能线上没有测试走到的结局 2 个" in out and "需要重新运行测试才知道的结局" not in out
@@ -1159,16 +1176,26 @@ def test_requirements_list_read_and_compare(example, store, tools):
     out = t.list_requirements()
     assert "的需求 1 条" in out and "- R001  账户转账  [已确认]  功能线：账户转账" in out and "设计和实现对得上" in out
     one = t.get_requirement(requirement="R001")
-    assert "需求 R001「账户转账」  状态：已确认" in one and "文件：.pystepmap/requirements/R001-账户转账.md" in one
-    assert "步骤：查询请求状态" in one and "对照：设计和实现对得上（功能线 账户转账 [line:transfer_workflow.py::TransferWorkflow.run]）" in one
-    assert "平台上还没有跑完的全量测试运行" in one and "够得上的状态是「已实现」" in one
+    # 对得上：一行结论，不回显设计全文
+    assert one.startswith("需求 R001「账户转账」：设计和实现对得上（功能线 账户转账 [line:transfer_workflow.py::TransferWorkflow.run]）")
+    assert "设计的流程：" not in one and "步骤：查询请求状态" not in one
+    assert "还没有有记录的测试运行，不知道" in one and "够得上的状态是「已实现」" in one
     assert t.get_requirement(requirement="转账") == one  # 标题的片段
     with pytest.raises(ToolError, match="找不到需求「R999」。现有的：R001 账户转账"):
         t.get_requirement(requirement="R999")
     run_example(store, pid)
     covered = t.get_requirement(requirement="R001")
-    assert "- 失败「超过单笔限额，已拒绝」：没有测试走到" in covered and "- 成功「转账完成」：有测试走到" in covered
+    assert "- 失败「超过单笔限额，已拒绝」：没有测试走到" in covered and "：有测试走到" not in covered  # 走到的不列
     assert "够得上的状态是「已实现」" in covered  # 有一个结局没测到：到不了"已完成"
+
+
+def test_a_mismatching_requirement_still_shows_the_design(example):
+    t, root, _ = example
+    req = root / ".pystepmap" / "requirements" / "R001-账户转账.md"
+    design = req.read_text(encoding="utf-8")
+    req.write_text(design.replace("步骤：查询请求状态\n", "步骤：查询请求状态\n步骤：多出来的一步\n", 1), encoding="utf-8")
+    one = t.get_requirement(requirement="R001")
+    assert "设计的流程：" in one and "处不一致" in one and "多出来的一步" in one
 
 
 def test_requirement_outcome_written_after_the_run_says_the_run_did_not_have_it(example, store):
@@ -1258,9 +1285,9 @@ def test_run_line_tests_asks_the_platform_and_reports_the_result(platform, store
     line = "line:transfer_workflow.py::TransferWorkflow.run"
     assert sent[0] == ("POST", f"/projects/{pid}/runs", {"line": line, "via": "mcp"})
     assert [m for m, _, _ in sent if m != "GET"] == ["POST"]  # 只发了这一个会改东西的请求
-    assert f"名单 6 个测试（取自全量运行 #{full['id']}），跑了 9 个用例，通过 9、失败 0" in out and "（通过）" in out
+    assert f"名单 6 个测试（取自全量运行 #{full['id']} 和之后的运行），跑了 9 个用例，通过 9、失败 0" in out and "（通过）" in out
     assert "图和实际执行一致" in out and "没有走到的结局 1 个" in out and "- 超过单笔限额，已拒绝（失败）" in out
-    assert "之后新写的测试不在名单里" in out
+    assert "用 pystepmap test 跑过一次的新测试下次就在名单里" in out
     runs = store.list_runs(pid)
     assert [r["scope"] is None for r in runs] == [False, True]
     sent.clear()
@@ -1317,8 +1344,8 @@ def test_requirements_written_in_openspec_files_are_listed_and_compared(example)
     assert "需求 2 条（.pystepmap/requirements/ 里 1 条、OpenSpec 文件里 1 条）" in out
     assert "- add-review  add-review：流程变化  [OpenSpec]  功能线：账户转账\n    设计和实现对得上" in out
     one = t.get_requirement(requirement="add-review")
-    assert "状态：由 OpenSpec 的变更流程管" in one and "文件：openspec/changes/add-review/design.md（OpenSpec" in one
-    assert "按现在的对照结果：设计和实现对得上" in one and "save_requirement" not in one
+    assert one.startswith("需求 add-review「add-review：流程变化」：设计和实现对得上") and "save_requirement" not in one
+    assert "设计的流程：" not in one
     with pytest.raises(ToolError, match="OpenSpec"):
         t.save_requirement(title="改", flow="步骤：参数校验", line="账户转账", id="add-review")
 
@@ -1336,6 +1363,27 @@ def test_a_project_that_uses_openspec_is_pointed_at_openspec(shop, tools):
         text = instructions_for(cwd)
         assert "不要用 save_requirement" in text and "design.md" in text and "先 list_requirements" not in text
         assert text.startswith(INSTRUCTIONS[:40]) and "find_nodes" in text
+
+
+def test_instructions_mention_pystepmap_test_only_inside_an_added_project(shop, tools, store, tmp_path):
+    """当前目录属于平台上已添加的项目时，服务说明末尾多一句：跑测试时在命令前加 `<pystepmap 的路径> test --`；否则不加。"""
+    from pystepmap_server.mcp_server import (
+        INSTRUCTIONS,
+        instructions_for,
+        pystepmap_command,
+    )
+
+    inside = instructions_for(shop / "app", store, "/x/pystepmap")
+    assert inside.startswith(INSTRUCTIONS) and inside.endswith("最后几行说哪些功能线还缺测试。")
+    assert "在命令前加 `/x/pystepmap test --`（例如 `/x/pystepmap test -- uv run pytest tests/x.py -q`）" in inside
+    other = tmp_path / "other"
+    other.mkdir()
+    assert instructions_for(other, store, "/x/pystepmap") == INSTRUCTIONS
+    assert instructions_for(shop, None, None) == INSTRUCTIONS
+    (shop / "openspec").mkdir()
+    assert instructions_for(shop, store, "/x/pystepmap").endswith("最后几行说哪些功能线还缺测试。")
+    command = pystepmap_command()
+    assert command == "pystepmap" or Path(shlex.split(command)[0]).name == "pystepmap"
 
 
 def test_get_flow_of_one_function_and_falling_back_to_a_depth_that_fits(tools, store, monkeypatch):
@@ -1425,13 +1473,15 @@ def test_requirement_text_points_the_user_at_the_picture_on_the_platform(example
     平台没在运行时说怎么打开。"""
     from pystepmap_server import mcp_tools
     t, root, pid = example
-    off = t.get_requirement(requirement="R001")
-    assert "设计的流程图：平台没有在运行" in off and "pystepmap serve" in off and "http://" not in off
+    off = t.get_requirement(requirement="R001")  # 对得上：短格式，平台没开时不提图
+    assert "http://" not in off and "设计的流程图" not in off
+    saved_off = t.save_requirement(title="新的", flow="步骤：查询请求状态\n结局（成功）：转账完成", line="账户转账")
+    assert "设计的流程图：平台没有在运行" in saved_off and "pystepmap serve" in saved_off
     monkeypatch.setattr(mcp_tools, "serve_port", lambda home: 5179)
     on = t.get_requirement(requirement="R001")
-    assert f"http://127.0.0.1:5179/#/{pid}/req%3AR001" in on and "给用户" in on
-    saved = t.save_requirement(title="新的", flow="步骤：查询请求状态\n结局（成功）：转账完成", line="账户转账")
-    assert f"http://127.0.0.1:5179/#/{pid}/req%3AR002" in saved
+    assert f"图：http://127.0.0.1:5179/#/{pid}/req%3AR001" in on
+    saved = t.get_requirement(requirement="R002")  # 和实现不一致：长格式，带说明的地址
+    assert f"http://127.0.0.1:5179/#/{pid}/req%3AR002" in saved and "给用户" in saved
     # OpenSpec 文件里的第二块：编号带 #2，地址里转义
     change = root / "openspec" / "changes" / "add-x"
     change.mkdir(parents=True)
@@ -1550,8 +1600,128 @@ def test_a_deletion_block_is_checked_by_get_requirement(example):
     assert "对照：功能线「没有的线」代码里已经没有了，删干净了。" in t.get_requirement(requirement="drop-transfer")
 
 
-def test_openspec_instructions_say_how_to_delete_a_line_and_to_redraw_after_any_flow_code_change():
+def test_openspec_instructions_say_how_to_delete_a_line_and_to_redraw_when_the_flow_or_titles_change():
     from pystepmap_server.mcp_server import _OPENSPEC_REQUIREMENTS
 
     for text in (mcp_tools.OPENSPEC_HOW, _OPENSPEC_REQUIREMENTS):
-        assert "删除" in text and "只改了某个步骤的内容或标题" in text
+        assert "删除" in text and "走向或节点标题变了" in text and "只改了步骤内部的代码" in text
+        assert "只改了某个步骤的内容或标题" not in text
+    rules = (REPO / "kit" / "openspec" / "flow-rules.yaml").read_text(encoding="utf-8")
+    skill = (REPO / ".claude" / "skills" / "flow-style" / "requirements.md").read_text(encoding="utf-8")
+    for text in (rules, skill):
+        assert "走向或节点标题变了" in text and "只改了某个步骤的内容" not in text
+
+
+def test_instructions_do_not_send_the_ai_to_diff_flows_after_every_analysis():
+    """analyze_project 的结果里已经有这次的流程变化：服务说明不让 AI 每次再调 diff_flows（省 token），说明也不变长。"""
+    from pystepmap_server.mcp_server import _BASE, _OPENSPEC_REQUIREMENTS, INSTRUCTIONS
+
+    assert "再用 diff_flows 把流程的变化告诉用户" not in _BASE
+    assert "结果里就有这次的流程变化" in _BASE and 'detail="summary"' in _BASE and "累积的全部变化才用 diff_flows" in _BASE
+    assert len(INSTRUCTIONS) <= 734 and len(_BASE + _OPENSPEC_REQUIREMENTS) <= 941
+
+
+# ---------- 合起来看：最近一次全量加上之后的部分运行 ----------
+
+FEE_SID = "line:extra.py::quote_fee"
+
+
+@pytest.fixture
+def two(tmp_path, store) -> tuple[Tools, Path, str]:
+    """转账示例的副本加"算手续费"那条线（extra.py）和只测"手续费正常"的 tests/test_extra.py，用 analyze_project 添加。"""
+    from test_merged import EXTRA, EXTRA_TEST
+
+    root = tmp_path / "work" / "two"
+    shutil.copytree(TRANSFER, root, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+    (root / "extra.py").write_text(EXTRA, encoding="utf-8")
+    (root / "tests" / "test_extra.py").write_text(EXTRA_TEST, encoding="utf-8")
+    t = Tools(store, cwd=root)
+    assert "已添加" in t.analyze_project(path=str(root))
+    [p] = store.list_projects()
+    return t, root, p["id"]
+
+
+def run_only(store, pid: str, path: str, *, cli: bool = False) -> int:
+    """跑一次只跑 path 的测试（存成全量运行）；cli 时改成命令行的部分运行。"""
+    import json
+    import sqlite3
+
+    command = f"{shlex.quote(sys.executable)} -m pytest {path} -q -p no:cacheprovider"
+    store.set_test_command(pid, command)
+    store.confirm_test_command(pid, command)
+    r = testflows.run_project_tests(store, pid, cancel=threading.Event())
+    assert r["kind"] == "ok", r
+    if cli:
+        with sqlite3.connect(store.path) as con:
+            con.execute("UPDATE runs SET scope_json = ? WHERE id = ?", (json.dumps({"kind": "cli"}), r["run_id"]))
+    return r["run_id"]
+
+
+def test_list_flows_without_runs_has_no_marks(two):
+    t, _root, _pid = two
+    out = t.list_flows()
+    assert "算手续费" in out and "✗" not in out and "↻" not in out and "测试情况" not in out
+
+
+def test_list_flows_marks_lines_without_tests(two, store):
+    """没有测试走过的线行尾标 ✗，改过之后没再跑过测试的标 ↻；标题下说按哪些运行看的。"""
+    t, root, pid = two
+    rid = run_only(store, pid, "tests/test_transfer.py")
+    rows = t.list_flows().splitlines()
+    [fee] = [r for r in rows if r.startswith("- ") and f"[{FEE_SID}]" in r]
+    [transfer] = [r for r in rows if r.startswith("- ") and "[line:transfer_workflow.py::TransferWorkflow.run]" in r]
+    assert fee.endswith("  ✗ 没有测试走过") and "✗" not in transfer and "↻" not in transfer
+    assert rows[1].startswith(f"测试情况：全量 #{rid}（")
+    run_only(store, pid, "tests/test_extra.py", cli=True)
+    assert not [r for r in t.list_flows().splitlines() if "✗" in r or "↻" in r]
+    p = root / "extra.py"
+    p.write_text(p.read_text(encoding="utf-8").replace("> 10:", "> 11:"), encoding="utf-8")
+    [fee] = [r for r in t.list_flows().splitlines() if r.startswith("- ") and f"[{FEE_SID}]" in r]
+    assert fee.endswith("  ↻ 改过之后没再跑过测试")
+
+
+def test_project_status_counts(two, store):
+    t, _root, pid = two
+    run_only(store, pid, "tests/test_transfer.py")
+    section = t.project_status().split("## 测试运行", 1)[1]
+    assert "合起来看（全量 #" in section and "）：1 条功能线没有测试走过，0 条改过之后没再跑过测试。" in section
+
+
+def test_uncovered_outcomes_merge_partial_runs(two, store):
+    """只跑 extra 的命令行部分运行不把转账那条线的结局都标成没走到；开头说按哪些运行合起来看。"""
+    t, _root, pid = two
+    run_only(store, pid, "tests/test_transfer.py")
+    run_only(store, pid, "tests/test_extra.py", cli=True)
+    out = t.uncovered_outcomes()
+    assert "按全量 #" in out.splitlines()[0] and "+ 之后 1 次部分运行合起来看" in out.splitlines()[0]
+    assert "手续费较高" in out and "超过单笔限额，已拒绝" in out and "手续费正常" not in out and "转账完成" not in out
+
+
+def test_requirement_coverage_is_merged(two, store):
+    """需求的结局覆盖按合起来看：全量只跑了 extra，转账的测试在之后的命令行部分运行里跑过。"""
+    t, _root, pid = two
+    run_only(store, pid, "tests/test_extra.py")
+    run_only(store, pid, "tests/test_transfer.py", cli=True)
+    one = t.get_requirement(requirement="R001")
+    assert "（按全量 #" in one and "+ 之后 1 次部分运行）" in one
+    assert "- 失败「超过单笔限额，已拒绝」：没有测试走到" in one and "转账完成」" not in one
+
+
+def test_run_line_tests_text_counts_outcomes_covered_elsewhere(example, monkeypatch):
+    """一条线的运行的结果：没走到的只列合起来也没走到的，另说几个由别的测试走到；末尾说名单怎么挑的。"""
+    t, _root, _pid = example
+    run = {"id": 7, "status": "ok", "paths_size": 10,
+           "summary": {"tests": 2, "passed": 2, "seconds": 0.5, "verify": {"ok": True}},
+           "scope": {"line": "x", "line_title": "账户转账", "tests": 2, "base_run": 3}}
+
+    def fake(method, path, body=None):
+        if path.endswith("/runs/7"):
+            return 200, {"tests": []}
+        return 200, {"outcomes": [{"title": "超过单笔限额，已拒绝", "end_kind": "failed", "file": "t.py", "line": 3,
+                                   "uncertain": False}], "elsewhere": 4}
+
+    monkeypatch.setattr(t, "_platform", fake)
+    out = t._line_run_text("/projects/p", "功能线「账户转账」", "x", run)
+    assert "没有走到的结局 1 个" in out and "另有 4 个由别的测试走到。" in out
+    assert out.rstrip().endswith("注意：只跑了走过这条线的测试；名单按最近一次全量和之后的运行挑，用 pystepmap test 跑过一次的"
+                                 "新测试下次就在名单里。")

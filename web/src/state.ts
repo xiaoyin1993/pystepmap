@@ -879,7 +879,8 @@ let pollTimer: ReturnType<typeof setTimeout> | null = null
 let lastAnalyzing = new Set<string>()
 
 /**
- * 列表里有项目正在分析、后端连得上时，过一会儿再取一次列表；取到了列表会变，于是再排下一次，取不到就停。
+ * 列表里有项目正在分析、或者终端里 pystepmap test 正占着它（busy_with：顶栏的"运行全部测试"灰着，跑完要能点）、后端连得上时，
+ * 过一会儿再取一次列表；取到了列表会变，于是再排下一次，取不到就停。
  * 有项目刚分析完时再多取一次：后端存好新的分析、清理完才去掉"正在分析"，这一次只是保险——看到不在分析了、列表里却
  * 还是旧的那次（比如两次取之间别的进程又存了一次）时也不错过。
  */
@@ -887,7 +888,8 @@ function schedulePoll() {
   const now = new Set(projects.value.filter((p) => p.analyzing).map((p) => p.id))
   const justFinished = [...lastAnalyzing].some((id) => !now.has(id))
   lastAnalyzing = now
-  if (pollTimer !== null || backend.value === 'down' || (now.size === 0 && !justFinished)) return
+  const busy = projects.value.some((p) => p.busy_with)
+  if (pollTimer !== null || backend.value === 'down' || (now.size === 0 && !justFinished && !busy)) return
   pollTimer = setTimeout(() => {
     pollTimer = null
     void refreshProjects()

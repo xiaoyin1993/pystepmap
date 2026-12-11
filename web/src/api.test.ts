@@ -55,6 +55,7 @@ const PROJECT = {
     has_diff: false,
   },
   mcp_tests: false,
+  busy_with: null,
 }
 
 async function caught(p: Promise<unknown>): Promise<ApiError> {
@@ -685,6 +686,39 @@ describe('测试运行', () => {
     expect(partial.runs[0].scope).toEqual({ line: 'line:x', line_title: '', tests: 0, base_run: null })
   })
 
+  it('命令行的运行：scope 的 kind 是 cli 的是部分运行（scope 仍为 null，kind 为 cli）；summary.via 照读；运行中的 testing_seconds', async () => {
+    const running = { started_at: 'x', seconds: 30, phase: 'testing', progress: null, testing_seconds: 12.5 }
+    const runs = [
+      { ...RUN, id: 3, scope: { kind: 'cli' }, summary: { ...RUN.summary, via: 'cli' } },
+      { ...RUN, id: 2, scope: null, summary: { ...RUN.summary, via: 'cli' } },
+      { ...RUN, id: 1, scope: { line: 'line:x', line_title: 'X', tests: 2, base_run: null } },
+    ]
+    const r = await fakeFetch(() => json({ running, runs })).api.listRuns('p')
+    expect(r.running!.testing_seconds).toBe(12.5)
+    expect(r.runs.map((x) => [x.kind, x.scope === null, x.summary.via])).toEqual([['cli', true, 'cli'], ['full', true, 'cli'], ['line', false, '']])
+  })
+
+  it('合起来看的测试情况（test-state）：按字段读，不认识的 state 当作有测试走过；没有 basis 时 null', async () => {
+    const body = { basis: '全量 #3（12-10 14:03）', base_run: 3, partial_runs: 1, lines: { 'line:a': { state: 'none', last_run: null, missed: 0 }, 'line:b': { state: 'stale', last_run: 4, missed: 2 }, 'line:c': { state: 'weird' } } }
+    const { api, calls } = fakeFetch(() => json(body))
+    const t = await api.getTestState('p')
+    expect(calls[0].url).toBe('/api/projects/p/test-state')
+    expect(t.basis).toBe('全量 #3（12-10 14:03）')
+    expect(t.lines['line:a']).toEqual({ state: 'none', last_run: null, missed: 0 })
+    expect(t.lines['line:b']).toEqual({ state: 'stale', last_run: 4, missed: 2 })
+    expect(t.lines['line:c'].state).toBe('ok')
+    expect((await fakeFetch(() => json({ basis: null, lines: {} })).api.getTestState('p')).basis).toBeNull()
+  })
+
+  it('项目信息的 busy_with、没走到的结局的 elsewhere：旧版后端没有时 null / 0', async () => {
+    const [p] = await fakeFetch(() => json([{ ...PROJECT, busy_with: 'cli_tests' }])).api.listProjects()
+    expect(p.busy_with).toBe('cli_tests')
+    const [old] = await fakeFetch(() => json([{ ...PROJECT, busy_with: undefined }])).api.listProjects()
+    expect(old.busy_with).toBeNull()
+    expect((await fakeFetch(() => json({ outcomes: [], stale: false, elsewhere: 4 })).api.getUncovered('p', 3, 'line:x')).elsewhere).toBe(4)
+    expect((await fakeFetch(() => json({ outcomes: [], stale: false })).api.getUncovered('p', 3, 'line:x')).elsewhere).toBe(0)
+  })
+
   it('开始运行：409 confirm 带上命令和目录（界面弹确认）；400 no_command；409 busy', async () => {
     const confirm = { error: '第一次运行这条测试命令之前要确认：……', code: 'confirm', command: 'pytest -q', root: '/code/x' }
     const e = await caught(fakeFetch(() => json(confirm, 409)).api.startRun('p'))
@@ -700,9 +734,9 @@ describe('测试运行', () => {
     const { api, calls } = fakeFetch(() => json({ running, runs: [RUN, { id: 2, status: 'weird', summary: {} }], last_failure: failure }))
     const r = await api.listRuns('p')
     expect(calls[0].url).toBe('/api/projects/p/runs')
-    expect(r.running).toEqual({ ...running, progress: null })
+    expect(r.running).toEqual({ ...running, progress: null, testing_seconds: null })
     expect(r.last_failure).toEqual(failure)
-    expect(r.runs[0]).toEqual(RUN)
+    expect(r.runs[0]).toEqual({ ...RUN, kind: 'full', summary: { ...RUN.summary, via: '' } })
     expect(r.runs[1]).toMatchObject({ id: 2, status: 'weird', exit_code: null, paths_size: null, command: '' })
     expect(r.runs[1].summary).toMatchObject({ tests: 0, verify: null, coverage: null, mismatch_list: [], note: '' })
     const empty = await fakeFetch(() => json({ running: null, runs: [] })).api.listRuns('p')
@@ -855,7 +889,7 @@ describe('需求', () => {
     expect(bad).toMatchObject({ comparison: null, design_line: null })
     expect(bad.errors).toHaveLength(2)
     expect(noLine.comparison!.differences[0]).toMatchObject({ kind: 'no_line', design_nodes: [] })
-    expect(r.run).toBeNull()
+    expect(r.basis).toBeNull()
     expect(r.graph?.lines.map((l) => l.id)).toEqual([ok.design_line, diff.design_line, noLine.design_line])
     expect(r.graph?.lines[0].group).toBe('需求')
     const fn = r.graph!.functions[ok.design_line!]
@@ -870,7 +904,7 @@ describe('需求', () => {
         {},
       ],
       graph: { schema_version: 99 },
-      run: 4,
+      basis: '全量 #4（12-10 14:03）',
     }
     const r = await fakeFetch(() => json(body)).api.getRequirements('p')
     expect(r.requirements[0]).toMatchObject({ id: 'R9', title: '', errors: [], design_line: null, reachable_status: '已确认' })
@@ -879,7 +913,7 @@ describe('需求', () => {
     expect(r.requirements[0].comparison!.outcomes[0]).toEqual({ title: 'x', kind: 'ok', node: '', covered: 'unknown' })
     expect(r.requirements[1]).toMatchObject({ id: '', file: '', comparison: null, status: '', reachable_status: '' })
     expect(r.graph).toBeNull()
-    expect(r.run).toBe(4)
+    expect(r.basis).toBe('全量 #4（12-10 14:03）')
     expect(await caught(fakeFetch(() => json({ graph: {} })).api.getRequirements('p'))).toMatchObject({ kind: 'format' })
   })
 

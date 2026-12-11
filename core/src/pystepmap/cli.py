@@ -4,12 +4,15 @@ pystepmap check <项目目录> [--config 配置.json] [--treat-as-marked 规则�
 pystepmap verify <图.json> <记录.jsonl> [--allow-stale]
 pystepmap serve [--port 5179] [--no-open]
 pystepmap mcp
+pystepmap test [--project 项目] -- <测试命令…>
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -295,6 +298,24 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return run()
 
 
+def _cmd_test(args: argparse.Namespace) -> int:
+    """跑测试命令并把走过的路径记进平台"""
+    command = list(args.command)
+    if command[:1] == ["--"]:  # 有的 Python 版本的 argparse 把 -- 留在 REMAINDER 里
+        command = command[1:]
+    if os.name != "posix":  # 平台跑测试本来也不支持 Windows（要 /bin/sh、进程组、管道上的 select）
+        if not command:
+            raise _Stop("用法：pystepmap test -- <测试命令…>")
+        code = subprocess.call(command[0] if len(command) == 1 else subprocess.list2cmdline(command), shell=True)
+        print("pystepmap：Windows 上还不支持记录，这次没有记录", flush=True)
+        return code
+    try:  # 平台后端是另一个包：用到时才导入
+        from pystepmap_server.clitests import main as test_main
+    except ModuleNotFoundError as e:
+        raise _Stop(_BACKEND_HINT.format(name=e.name, cmd="test")) from None
+    return test_main((["--project", args.project] if args.project else []) + ["--", *command])
+
+
 def _cmd_requirements(args: argparse.Namespace) -> int:
     """列出项目里的需求，把设计的流程和实现对照"""
     from pystepmap import requirements as rq
@@ -419,6 +440,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("project", help="项目目录")
     r.add_argument("--config", help="配置文件（JSON）")
     r.set_defaults(func=_cmd_requirements)
+    t = sub.add_parser("test", help="跑测试命令并把走过的路径记进平台：pystepmap test -- uv run pytest tests -q")
+    t.add_argument("--project", help="平台上的项目（id 或名字）；不给时用当前目录所在的项目")
+    t.add_argument("command", nargs=argparse.REMAINDER, help="-- 之后是测试命令（一个参数时原样交给 sh -c）")
+    t.set_defaults(func=_cmd_test)
     k = sub.add_parser("kit", help="把约束套件（skill、编辑后的检查钩子、MCP 配置）装进别的项目，或者撤销")
     k.add_argument("action", choices=["install", "uninstall"])
     k.add_argument("project", help="目标项目的根目录")

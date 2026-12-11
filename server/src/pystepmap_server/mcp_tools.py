@@ -10,8 +10,8 @@
   分析过），所以缓存不会过时（分析 id 不重用）。
 - 添加、重新分析走 flows 里的流程（不接受分析配置：配置只能在平台界面上改），失败时把流程给的原因作为 ToolError。
 - 每个工具的结果最多 MAX_CHARS 字，超出时在行边界截断，最后一行说明省略了多少、怎么缩小范围。
-- 测试运行：uncovered_outcomes 和 project_status 的最后一段读平台上跑过的测试的结果（库里的 runs：计数、核对、运行
-  路径），只读。没有任何工具能启动、取消测试或填测试命令——运行测试只能在平台界面上点（执行项目代码的那条路在
+- 测试运行：uncovered_outcomes、list_flows 的标记和 project_status 的最后一段读库里的运行（计数、核对、运行路径；
+  合起来看，见 merged），只读。run_line_tests 请平台去跑，这里不执行测试、不填测试命令（执行项目代码的那条路在
   runner.py，这里不导入它）。
 
 只读被分析项目的源码（读源码片段走 sources.py 的路径检查），不导入、不执行项目代码。这里不是流程代码，不加 pystepkit 标记。
@@ -70,7 +70,9 @@ from pystepmap.selfcheck import NOISE_RECEIVERS, UnresolvedSite, classify_unreso
 
 from . import procinfo
 from .flows import add_project, home_conflict, is_analyzing, reanalyze_project
-from .shared import FactsCache, Uncovered, identity, uncovered_of
+from .locks import holder
+from .merged import MergedView, merged_view, run_kind
+from .shared import FactsCache, Uncovered, containing_project, uncovered_of
 from .sources import SourceError, read_snippet, resolve_source_path, root_problem
 from .status import staleness
 from .store import Store, serve_port
@@ -95,8 +97,8 @@ OPENSPEC_HOW = ("把改完之后的流程写成 OpenSpec 变更的 design.md 里
                 "下面每行一个节点（`步骤：标题`、`判断：标题` 下面缩进 `是：` / `否：`、`循环：标题`、`结局（成功|跳过|失败）：标题`），"
                 "标题和代码里图上节点的标题一致；入口函数成功的那条路不写 return 时（没有返回内容的接口），成功的结局写 "
                 "`结局（成功）：执行到函数末尾`。写好后调 get_requirement（编号就是变更名），把它给的流程图地址交给用户看图确认；"
-                "实现并 analyze_project 之后再用 get_requirement 对照。改了带标记的流程代码，哪怕走向不变、只改了某个步骤的内容或标题，"
-                "也把受影响的每条功能线改完之后的整条流程各写一块；删掉一条功能线时写一个只有两行的 flow 块：`功能线：<标题>` 和 `删除`。")
+                "实现并 analyze_project 之后再用 get_requirement 对照。改了带标记的流程代码时，走向或节点标题变了的功能线"
+                "各把改完之后的整条流程写一块，只改了步骤内部的代码的不用画；删掉一条功能线时写一个只有两行的 flow 块：`功能线：<标题>` 和 `删除`。")
 PATHS_CAVEAT = "下面列的是图上能走到各个结局的路径：只按连线，不判断前后条件是否互相矛盾，可能含实际走不到的组合；转述前对照源码核对。"
 MAX_ITEMS = 30  # project_status 里每类问题最多列几处
 MAX_BLIND = 20  # project_status 里最多列几处可能落在项目代码上的调用
@@ -104,9 +106,11 @@ MAX_FILES = 50  # project_status 里每类文件最多列几个
 MAX_LINE_REFS = 10  # 过期提示里最多列几条功能线
 GRAPH_CACHE = 2
 FACTS_CACHE = 8
-NEVER_RAN = "还没有在平台上运行过测试（运行测试只能在平台界面上点）"
-# 项目锁被拿着：分析和平台上的测试运行拿同一把锁，MCP 是另一个进程，分不出是哪个
+NEVER_RAN = "还没有运行过测试（在平台界面上运行全部测试，或在终端用 pystepmap test 跑）"
+# 项目锁被拿着：分析、平台上的测试运行、命令行的 pystepmap test 拿同一把锁；命令行拿着时它留了话（locks.holder），另两个分不出
 BUSY_ELSEWHERE = "这个项目正在分析或正在跑测试（平台界面上点的），稍后再试"
+BUSY_CLI = "这个项目的测试正在终端里跑（pystepmap test），跑完再分析"
+_MARK = {"none": "  ✗ 没有测试走过", "stale": "  ↻ 改过之后没再跑过测试"}  # list_flows 行尾：合起来看这条线的测试情况
 SNIPPET_CONTEXT = 3  # get_node 的源码片段：节点前后各几行
 
 _FN_KIND = {"route": "接口", "task": "任务", "workflow": "工作流", "step": "步骤", "condition": "判断函数"}
@@ -264,10 +268,10 @@ TOOL_SPECS: list[dict] = [
           ("title", "flow")),
     _spec("run_line_tests",
           "请正在运行的 pystepmap 平台（pystepmap serve）**运行一条功能线的测试**，等它跑完，返回结果：通过 / 失败的测试、"
-          "图和实际执行是否一致、这条线上还有哪些结局没有被这些测试走到。只跑上一次全量运行里走过这条线的那些测试，用的是"
+          "图和实际执行是否一致、这条线上还有哪些结局没有被这些测试走到。只跑最近一次全量和之后的运行里走过这条线的那些测试，用的是"
           "用户在平台界面上填好并确认过的测试命令；会真的执行项目的测试（可能访问开发数据库等外部服务）。只有用户在平台的"
           "测试命令设置里打开了\"允许 AI 运行单条功能线的测试\"的项目才能用；不能运行全部测试、不能改或确认测试命令。"
-          "实现或修改一条功能线之后，用它验证。平台没在运行、项目没开这个开关、还没有跑过全量测试时会说明原因。"
+          "实现或修改一条功能线之后，用它验证。平台没在运行、项目没开这个开关、还没有测试运行的记录时会说明原因。"
           "start 为 false 时不启动，只看这条线最近一次的结果（或正在跑的进度）。",
           {"project": _PROJECT, "flow": _FLOW,
            "start": {"type": "boolean", "default": True, "description": "true（默认）启动一次运行；false 只看最近一次的结果"},
@@ -444,22 +448,6 @@ def _tasks(task: LineTask) -> list[str]:
     return list(out)
 
 
-def _containing(projects: list[dict], path: Path) -> dict | None:
-    """path（解析过的绝对路径）所在的项目：就是项目根目录或在它里面。先按路径字符串比；比不上时按 inode 比（大小写
-    不敏感的文件系统上写法不同的同一个目录），这时根目录已经不是添加时那个真实目录的项目不参与（顺着换上的链接比会
-    误判，见 flows._overlap_with）。项目之间不会嵌套，最多一个。"""
-    text = str(path)
-    for p in projects:
-        root = p["root"]
-        if text == root or text.startswith(root.rstrip(os.sep) + os.sep):
-            return p
-    ids = {i for i in (identity(path), *(identity(x) for x in path.parents)) if i is not None}
-    for p in projects:
-        if root_problem(p["root"]) is None and identity(p["root"]) in ids:
-            return p
-    return None
-
-
 # ---------- 一次调用读到的东西 ----------
 
 @dataclass
@@ -568,7 +556,7 @@ class Tools:
         """按 id、名字、目录（或当前目录）找项目，返回 Store.list_projects 的一项（带最新一次分析的信息）。"""
         projects = self.store.list_projects() if projects is None else projects
         if ref is None:
-            found = _containing(projects, self.cwd) if self.cwd is not None else None
+            found = containing_project(projects, self.cwd) if self.cwd is not None else None
             if found is None:
                 raise ToolError(f"当前目录（{self.cwd}）不在任何已添加的项目里。{self._known(projects)}")
             return found
@@ -583,7 +571,7 @@ class Tools:
             raise ToolError(f"有 {len(named)} 个项目都叫「{ref}」，请用 id 指定：\n{rows}")
         path = self._abs(ref)
         # 路径要真的存在：写错的名字（"abacuss"）按相对路径算总落在当前目录的项目里，不能悄悄用它
-        found = _containing(projects, path) if path is not None and path.exists() else None
+        found = containing_project(projects, path) if path is not None and path.exists() else None
         if found is None:
             raise ToolError(f"找不到项目「{ref}」：不是项目的 id、名字，也不在哪个项目的目录里。{self._known(projects)}")
         return found
@@ -701,7 +689,7 @@ class Tools:
         projects = self.store.list_projects()
         if not projects:
             return "还没有添加项目。用 analyze_project（path 给项目目录）添加一个。"
-        here = _containing(projects, self.cwd) if self.cwd is not None else None
+        here = containing_project(projects, self.cwd) if self.cwd is not None else None
         out = [f"共 {len(projects)} 个项目："]
         for p in projects:
             mark = "（当前目录在这个项目里）" if here is not None and here["id"] == p["id"] else ""
@@ -723,7 +711,8 @@ class Tools:
                 out.append("  未过期：代码在分析之后没有改过")
             out.append("  有未看的流程变化（diff_flows 查看）" if a["has_diff"] else "  没有未看的流程变化")
             if is_analyzing(self.store, p["id"]):
-                out.append("  正在分析或正在跑测试（平台界面上点的）")
+                cli = holder(self.store.path.parent, p["id"]) == "cli_tests"
+                out.append("  测试正在终端里跑（pystepmap test）" if cli else "  正在分析或正在跑测试（平台界面上点的）")
         return "\n".join(out)
 
     # ---------- analyze_project ----------
@@ -742,7 +731,7 @@ class Tools:
         where = self._abs(path) if path is not None else self.cwd
         if where is None:
             raise ToolError(f"目录路径不合法：{path}" if path is not None else "不知道当前目录：请用 path 给出项目目录")
-        target = _containing(projects, where)
+        target = containing_project(projects, where)
         if target is None and path is None:  # 不把当前目录悄悄添加成项目：要添加就明说 path
             raise ToolError(f"没有指定要分析的目录：给 path（要添加的代码目录）或 project（已添加的项目）。"
                             f"当前目录（{where}）不在任何已添加的项目里。{self._known(projects)}")
@@ -779,7 +768,7 @@ class Tools:
                 self._analysing.discard(p["id"])
         if result["kind"] != "ok":
             if result.get("code") == "busy":
-                raise ToolError(BUSY_ELSEWHERE)
+                raise ToolError(BUSY_CLI if holder(self.store.path.parent, p["id"]) == "cli_tests" else BUSY_ELSEWHERE)
             raise ToolError(result["reason"])
         aid = result["analysis_id"]
         extra = self.store.analysis_extra(aid) or {}
@@ -858,24 +847,20 @@ class Tools:
         return self._warning(v) + "\n".join(out)
 
     def _run_details(self, v: _View) -> list[str]:
-        """project_status 的最后一段：最近一次**全量**运行的时间、状态、用例数、核对三项、没走到的结局个数（和
-        uncovered_outcomes 同一个口径：只跑一条功能线的运行走不到别的线，拿它数"没走到的结局"会多出一大截）。它之后
-        还有只跑一条线的运行时另说一句；只有单条线的运行、没有全量的时，只报那次运行，不报结局个数。"""
+        """project_status 的最后一段：最近一次**全量**运行的时间、状态、用例数、核对三项、没走到的结局个数（只按那次
+        运行）；它之后还有部分运行（只跑一条线的、命令行只跑一部分的）时另说一句；最后一行是合起来看（最近一次全量
+        加之后的运行）有几条线没有测试走过、几条改过之后没再跑过测试。没有全量的运行时只报最近那次部分运行。"""
         runs = self.store.list_runs(v.project["id"])
         if not runs:
             return [NEVER_RAN]
         latest = runs[0]
         run = next((r for r in runs if r.get("scope") is None), None)  # 没跑完的全量运行也算：状态要如实报
         if run is None:
-            scope = latest.get("scope") or {}
-            return [f"还没有全量的测试运行。最近一次只跑了功能线「{scope.get('line_title', '')}」的测试：{_run_head(latest)}",
-                    "没有测试走到的结局要按全量运行算：在平台上运行全部测试之后再看。"]
+            return [f"还没有全量的测试运行。最近一次是{_partial_word(latest)}：{_run_head(latest)}", *self._merged_counts(v)]
         s = run["summary"]
         out = [f"最近一次全量运行：{_run_head(run)}"]
         if latest["id"] != run["id"]:
-            scope = latest.get("scope") or {}
-            out.append(f"（之后还有只跑功能线「{scope.get('line_title', '')}」的运行 {_run_head(latest)}——它只回答那条线，"
-                       "下面的核对和结局个数不按它算）")
+            out.append(f"（之后还有{_partial_word(latest)} {_run_head(latest)}——它只跑了一部分测试，下面的核对和结局个数不按它算）")
         if run["analysis_id"] != v.analysis["id"]:
             out.append(f"⚠ 这次运行用的是分析 #{run['analysis_id']}，之后重新分析过（现在是 #{v.analysis['id']}）：下面的核对和"
                        "结局个数都是按那次的图算的，不是现在的图；之后改动的代码有没有测试走到，要在平台上重新运行测试才知道。")
@@ -894,7 +879,15 @@ class Tools:
             out.append(f"没有测试走到的结局 {left} 个（共 {c['outcomes']} 个；按那次运行用的图算，uncovered_outcomes 查看）")
         if s.get("note"):
             out.append(f"说明：{s['note']}")
-        return out
+        return out + self._merged_counts(v)
+
+    def _merged_counts(self, v: _View) -> list[str]:
+        """合起来看的一行：几条线没有测试走过、几条改过之后没再跑过测试（没有有路径的运行时没有这一行）。"""
+        merged = self._merged(v)
+        if merged is None:
+            return []
+        marks = Counter(merged.marks().values())
+        return [f"合起来看（{merged.basis_text()}）：{marks['none']} 条功能线没有测试走过，{marks['stale']} 条改过之后没再跑过测试。"]
 
     def _node_problems(self, title: str, items: list[tuple[str, str]], g: ProjectGraph) -> list[str]:
         out = [f"{title}：{len(items)} 个"]
@@ -990,6 +983,8 @@ class Tools:
                 return False
             return needle is None or any(needle in t.casefold() for t in texts)
 
+        merged = self._merged(v)
+        marks = {} if merged is None else merged.marks()
         groups: dict[str, list[str]] = {}
         for ln in v.graph.lines:
             fg = v.graph.functions.get(ln.root.function)
@@ -1003,6 +998,7 @@ class Tools:
             row = f"- {shown}  [{sid}]  {_LINE_KIND.get(ln.kind, '函数')}  {where}"
             if sid in changed:
                 row += f"  ⚑ 有未看的流程变化（{_DIFF_STATUS.get(changed[sid], changed[sid])}）"
+            row += _MARK.get(marks.get(sid, "ok"), "")
             groups.setdefault(grp, []).append(row)
         gone = [c for c in removed if wanted([c.get("title", ""), c.get("group", ""), c.get("sid", "")], c.get("group", ""))]
         total = sum(len(rows) for rows in groups.values())
@@ -1016,6 +1012,8 @@ class Tools:
             return self._warning(v) + f"项目「{name}」没有匹配的功能线（{filters}）。分组有：{known}。"
         filtered = query is not None or group is not None
         out = [f"项目「{name}」共 {len(v.graph.lines)} 条功能线" + (f"，匹配的 {total} 条" if filtered else "") + "："]
+        if merged is not None and any(r.endswith(tuple(_MARK.values())) for rows in groups.values() for r in rows):
+            out.append(f"测试情况：{merged.basis_text()}")
         for grp in sorted(groups):
             out += ["", f"## {grp}（{len(groups[grp])} 条）", *groups[grp]]
         if gone:
@@ -1433,7 +1431,7 @@ class Tools:
                 raise ToolError(f"不是目录：{path}")
             if home_conflict(target):  # 和添加项目同样的规矩：走一遍整个主目录要几分钟、几 GB 内存
                 raise ToolError(f"不能检查根目录、用户主目录或包含用户主目录的目录，请给具体的代码目录：{target}")
-            p = _containing(projects, target)
+            p = containing_project(projects, target)
         else:
             try:
                 p = self._project(project, projects)
@@ -1531,6 +1529,12 @@ class Tools:
                     "这条需求太长：直接读项目里的需求文件")
 
     def _requirement_text(self, v: _View, r: rq.Requirement) -> str:
+        """对得上的（有功能线、没有差异、不是删除块、后来没被别的变更动过）只给结论（_matching_text）：设计全文 AI 用不着，
+        省 token。其余的给全文和差异——要实现、要改的时候需要它。"""
+        if not r.errors and r.later is None and not r.deletes:
+            cmp = rq.compare(r, v.graph)
+            if cmp.matches:
+                return self._matching_text(v, r, cmp)
         external = r.source == "openspec"  # 写在 OpenSpec 文件里的：状态不存在文件里，改它就是改那个文件
         status = "已归档（OpenSpec 归档的变更）" if r.archived else \
             "由 OpenSpec 的变更流程管（这里不存）" if external else r.status
@@ -1538,7 +1542,8 @@ class Tools:
                f"文件：{r.file}" + ("（OpenSpec 文件里的 flow 代码块；要改设计就改这个文件）" if external else ""), ""]
         if r.description:
             out += ["说明：", r.description, ""]
-        out += ["设计的流程：", r.flow_text, ""]
+        if r.later is None:  # 后来被改过、删掉的：要说的是"后来"那几行，不回显全文
+            out += ["设计的流程：", r.flow_text, ""]
         if r.errors:
             return "\n".join([*out, "这条需求读不懂，没有对照：", *(f"- {e}" for e in r.errors)])
         if not r.deletes:  # 删除块没有设计图
@@ -1571,8 +1576,10 @@ class Tools:
             out.append(f"注意：{rq.ARCHIVED_DRIFT}。把不一致告诉用户，由用户定，不要自己去改代码或改归档文件。")
         out += [f"注意：{n}" for n in side]
         covered, rows = self._outcome_coverage(v, cmp) if not r.deletes else (None, [])
-        if rows:
-            out += ["", "设计的结局有没有测试走到：", *rows]
+        if covered:
+            out += ["", f"设计的 {len(cmp.outcomes)} 个结局都有测试走到。"]
+        elif rows:
+            out += ["", "设计的结局有没有测试走到（只列没走到的）：", *rows]
         can = rq.reachable_status(r, cmp, covered)
         if r.archived:
             pass  # 当时的设计：不催着改
@@ -1586,40 +1593,73 @@ class Tools:
                          "要改就用 save_requirement 带上编号和原来的内容再保存一次。")]
         return "\n".join(out)
 
-    def _picture(self, v: _View, r: rq.Requirement) -> str:
-        """设计的流程画成图在哪里看：平台（pystepmap serve）在运行时给这条需求的地址——上面的缩进文本用户不好读，图是
-        平台按同一份文件画的，和实现不一致的节点标在图上；没在运行时说怎么打开。地址的写法同界面（#/<项目>/req:<需求>）。"""
+    def _matching_text(self, v: _View, r: rq.Requirement, cmp: rq.Comparison) -> str:
+        """对得上的需求：一行结论（加上没走到的结局各一行）、图的地址（平台开着时）、注意事项、状态提示。"""
+        covered, rows = self._outcome_coverage(v, cmp)
+        head = f"需求 {r.id}「{r.title}」：设计和实现对得上（功能线 {cmp.line_title} [{cmp.line_sid}]）"
+        if covered:
+            head += f"，设计的 {len(cmp.outcomes)} 个结局都有测试走到。"
+        elif rows:
+            head += "；设计的结局里这些还没有测试走到：" if covered is False else "；设计的结局有没有测试走到："
+        else:
+            head += "。"
+        out = [head, *rows]
+        picture = self._picture_line(v, r)
+        if picture:
+            out.append(picture)
+        out += [f"注意：{n}" for n in [*cmp.notes, *rq.side_notes(r)]]
+        can = rq.reachable_status(r, cmp, covered)
+        if not r.archived and r.source != "openspec" and can != r.status:
+            out.append(f"按现在的对照结果，这条需求够得上的状态是「{can}」（现在写的是「{r.status}」）；"
+                       "要改就用 save_requirement 带上编号和原来的内容再保存一次。")
+        return "\n".join(out)
+
+    def _picture_url(self, v: _View, r: rq.Requirement) -> str | None:
+        """平台上这条需求的地址（写法同界面：#/<项目>/req:<需求>）；平台没在运行时 None。"""
         port = serve_port(self.store.path.parent)
         if port is None:
-            return ("设计的流程图：平台没有在运行。用户想看图时，请用户启动 pystepmap serve，在这个项目的「需求」列表里选这一条"
-                    "（画的就是上面这份设计，和实现不一致的节点标在图上）。")
+            return None
         same = [x for x in rq.load_requirements(Path(v.project["root"])) if x.id == r.id]
         tail = r.id[r.id.rfind("#"):] if "#" in r.id and r.id[r.id.rfind("#") + 1:].isdigit() else ""
         ref = r.id if r.id and len(same) == 1 else r.file + tail
         q = lambda text: urllib.parse.quote(text, safe="")
-        return (f"设计的流程图（把这个地址给用户看图确认，不要只贴上面的缩进文本）：http://127.0.0.1:{port}/#/{q(v.project['id'])}/"
-                f"{q('req:' + ref)}")
+        return f"http://127.0.0.1:{port}/#/{q(v.project['id'])}/{q('req:' + ref)}"
+
+    def _picture_line(self, v: _View, r: rq.Requirement) -> str:
+        """短格式里图的那一行：平台开着时"图：地址"，没开时空串。"""
+        url = self._picture_url(v, r)
+        return f"图：{url}" if url else ""
+
+    def _picture(self, v: _View, r: rq.Requirement) -> str:
+        """设计的流程画成图在哪里看：平台（pystepmap serve）在运行时给这条需求的地址——上面的缩进文本用户不好读，图是
+        平台按同一份文件画的，和实现不一致的节点标在图上；没在运行时说怎么打开。地址的写法同界面（#/<项目>/req:<需求>）。"""
+        url = self._picture_url(v, r)
+        if url is None:
+            return ("设计的流程图：平台没有在运行。用户想看图时，请用户启动 pystepmap serve，在这个项目的「需求」列表里选这一条"
+                    "（画的就是上面这份设计，和实现不一致的节点标在图上）。")
+        return f"设计的流程图（把这个地址给用户看图确认，不要只贴上面的缩进文本）：{url}"
 
     def _outcome_coverage(self, v: _View, cmp: rq.Comparison) -> tuple[bool | None, list[str]]:
-        """(设计的每个结局是不是都有测试走到——不知道时 None, 每个结局一行)。用最近一次跑完的测试运行。"""
+        """(设计的每个结局是不是都有测试走到——不知道时 None, 只列没走到 / 说不准 / 实现里还没有的结局，一个一行，前面一行
+        说按哪些运行合起来看的；都走到了时没有行)。合起来看：最近一次全量运行和之后的运行（merged）。"""
         if not cmp.line_sid or not cmp.outcomes:
             return None, []
-        run = self.store.latest_full_run(v.project["id"])  # 只看全量的运行
-        if run is None:
-            return None, ["- 平台上还没有跑完的全量测试运行，不知道（在平台上运行一次全部测试）"]
+        merged = self._merged(v)
+        if merged is None:
+            return None, ["- 还没有有记录的测试运行，不知道（在平台上运行一次全部测试，或用 pystepmap test 跑）"]
         try:
-            missed = self._uncovered_of(v, run["id"]).outcomes(cmp.line_sid)
+            missed = merged.outcomes(cmp.line_sid)
         except LookupError:
             return None, []
         state = {o.node: ("那次运行里还没有这个结局（运行之后才写的，重新运行测试才知道）" if o.added else
                           "不确定（运行之后代码改过，对不上；重新运行测试才知道）" if o.uncertain else "没有测试走到")
                  for o in missed}
-        rows, all_covered = [], True
+        rows = []
         for title, kind, sid in cmp.outcomes:
-            how = "实现里还没有" if not sid else state.get(sid, "有测试走到")
-            all_covered = all_covered and how == "有测试走到"
-            rows.append(f"- {rq.END_NAMES[kind]}「{title}」：{how}")
-        return all_covered, [f"（用的是测试运行 #{run['id']}）", *rows]
+            how = "实现里还没有" if not sid else state.get(sid)
+            if how is not None:
+                rows.append(f"- {rq.END_NAMES[kind]}「{title}」：{how}")
+        return (False, [f"（按{merged.basis_text()}）", *rows]) if rows else (True, [])
 
     def save_requirement(self, *, project: str | None = None, title: str, flow: str, line: str = "",
                          description: str = "", status: str = "草稿", id: str | None = None) -> str:
@@ -1693,8 +1733,9 @@ class Tools:
 
     def _line_run_text(self, base: str, head: str, sid: str, run: dict) -> str:
         s, scope = run["summary"], run["scope"]
+        picked = f"取自全量运行 #{scope['base_run']} 和之后的运行" if scope.get("base_run") else "取自有记录的部分运行"
         out = [(f"{head}的测试运行 #{run['id']}（{_RUN_STATUS.get(run['status'], run['status'])}）：名单 {scope['tests']} 个测试"
-                f"（取自全量运行 #{scope['base_run']}），跑了 {s.get('tests', 0)} 个用例，通过 {s.get('passed', 0)}、"
+                f"（{picked}），跑了 {s.get('tests', 0)} 个用例，通过 {s.get('passed', 0)}、"
                 f"失败 {s.get('failed', 0)}、出错 {s.get('errors', 0)}、跳过 {s.get('skipped', 0)}，用时 {s.get('seconds', 0):.1f} 秒。")]
         if s.get("note"):
             out.append(f"说明：{s['note']}")
@@ -1711,12 +1752,16 @@ class Tools:
         if run.get("paths_size") is not None:
             status, unc = self._platform("GET", f"{base}/runs/{run['id']}/uncovered?line={urllib.parse.quote(sid, safe='')}")
             missed = [o for o in unc.get("outcomes", []) if not o.get("uncertain")] if status == 200 else []
-            if missed:
-                out += ["", f"这条线上这些测试没有走到的结局 {len(missed)} 个："]
+            elsewhere = unc.get("elsewhere", 0) if status == 200 else 0
+            if missed:  # 平台只给合起来也没走到的：这些测试没走到、别的测试走到了的只数个数
+                out += ["", f"这条线上这些测试没有走到的结局 {len(missed)} 个（别的测试也没走到）："]
                 out += [f"- {o['title']}（{_END.get(o['end_kind'], o['end_kind'])}）  {o['file']}:{o['line']}" for o in missed[:50]]
+                if elsewhere:
+                    out.append(f"另有 {elsewhere} 个由别的测试走到。")
             elif status == 200:
-                out += ["", "这条线上的每个结局都被这些测试走到了。"]
-        out += ["", "注意：只跑了全量运行里走过这条线的测试；之后新写的测试不在名单里——让用户在平台上再运行一次全部测试。"]
+                out += ["", f"这条线上这些测试没走到的 {elsewhere} 个结局都由别的测试走到了。" if elsewhere
+                        else "这条线上的每个结局都被这些测试走到了。"]
+        out += ["", "注意：只跑了走过这条线的测试；名单按最近一次全量和之后的运行挑，用 pystepmap test 跑过一次的新测试下次就在名单里。"]
         return "\n".join(out)
 
     # ---------- uncovered_outcomes ----------
@@ -1730,34 +1775,28 @@ class Tools:
     def _uncovered_text(self, project: str | None, flow: str | None) -> str:
         v = self._view(project)
         lines = v.graph.lines if flow is None else [self._line(v, flow)]
-        # 新的在前；只有信息，不读路径。只看全量的运行：只跑一条功能线的运行说明不了别的线
-        runs = [r for r in self.store.list_runs(v.project["id"]) if r.get("scope") is None]
+        runs = self.store.list_runs(v.project["id"])  # 新的在前；只有信息，不读路径
         if not runs:
             return self._warning(v) + NEVER_RAN
-        run = next((r for r in runs if r["paths_size"] is not None), None)
+        # 合起来看：最近一次跑完的全量运行，加上之后有路径的运行（只跑一条线的、命令行只跑一部分的；规则见 merged）
+        merged = self._merged(v)
+        full = next((r for r in runs if r.get("scope") is None), None)
+        base = None if merged is None else merged.base
         head: list[str] = []
-        if run is not runs[0]:
-            latest = runs[0]
-            head.append(f"最近一次运行（#{latest['id']}）没有跑完（{_RUN_STATUS.get(latest['status'], latest['status'])}），"
-                        + ("没有运行路径。" if run is None else f"下面用的是跑完了的 #{run['id']}。"))
-        if run is None:
-            return self._warning(v) + "\n".join(head + ["平台上还没有跑完、有运行路径的测试运行。"])
-        found_all = self._uncovered_of(v, run["id"])
-        warning = self._warning(v)
-        if run["analysis_id"] != v.analysis["id"]:
-            newer = ("运行之后才有的函数和结局、对不上的结局单列在最后（不算没走到）" if found_all.known_then else
-                     "对不上的结局单列在最后；那次分析的图已经清理掉了，分不出哪些函数和结局是运行之后才加的——下面\"没有"
-                     "测试走到\"的里面可能有那次运行时还不存在的代码")
-            warning += (f"⚠ 最近一次运行（#{run['id']}）用的是分析 #{run['analysis_id']}，之后重新分析过（现在是 "
-                        f"#{v.analysis['id']}）：结局按 sid 对到最新的图上，{newer}；之后改动的代码有没有"
-                        f"测试走到，要在平台上重新运行测试才知道。\n\n")
-        head.append(f"项目「{v.project['name']}」的测试运行 {_run_head(run)}")
+        if full is not None and full["paths_size"] is None:
+            head.append(f"最近一次运行（#{full['id']}）没有跑完（{_RUN_STATUS.get(full['status'], full['status'])}），"
+                        + ("没有运行路径。" if base is None else f"下面用的是跑完了的 #{base['id']}。"))
+        if merged is None:
+            return self._warning(v) + "\n".join(head + ["还没有跑完、有运行路径的测试运行。"])
+        head.insert(0, f"按{merged.basis_text()}合起来看：")
+        shown = base or merged.partials[0]
+        head.append(f"项目「{v.project['name']}」的测试运行 {_run_head(shown)}")
         missed: list[str] = []
         unsure: list[str] = []
         seen_missed: set[tuple[str, str]] = set()
         seen_unsure: set[tuple[str, str]] = set()
         for ln in lines:
-            found = found_all.outcomes(v.sid(ln))
+            found = merged.outcomes(v.sid(ln))
             rows_missed = [self._outcome_row(v.graph, o) for o in found if not o.uncertain]
             rows_unsure = [self._outcome_row(v.graph, o) for o in found if o.uncertain]
             seen_missed.update((o.function, o.node) for o in found if not o.uncertain)
@@ -1766,6 +1805,7 @@ class Tools:
                 missed += ["", f"## {v.ref(ln)}", *rows_missed]
             if rows_unsure:
                 unsure += ["", f"## {v.ref(ln)}", *rows_unsure]
+        warning = self._warning(v) + self._older_runs_warning(v, merged)
         where = f"功能线「{v.title(lines[0])}」里" if flow is not None else "功能线上"
         out = [*head, ""]
         if seen_missed:
@@ -1779,6 +1819,30 @@ class Tools:
                          f"函数的节点变了、同文本的几个结局分不清运行时走的是哪一个；既不算走到也不算没走到）：")]
             out += unsure
         return warning + "\n".join(out)
+
+    def _older_runs_warning(self, v: _View, merged: MergedView) -> str:
+        """合起来看的运行里最早一次用的不是最新一次分析时的提醒（合过之后调：要的那次运行的结果在缓存里）。"""
+        old = [r for r in ([merged.base] if merged.base else []) + merged.partials[::-1]
+               if r["analysis_id"] != v.analysis["id"]]
+        if not old:
+            return ""
+        run = old[0]
+        newer = ("运行之后才有的函数和结局、对不上的结局单列在最后（不算没走到）" if self._uncovered_of(v, run["id"]).known_then else
+                 "对不上的结局单列在最后；那次分析的图已经清理掉了，分不出哪些函数和结局是运行之后才加的——下面\"没有"
+                 "测试走到\"的里面可能有那次运行时还不存在的代码")
+        who = "最近一次运行" if run is merged.base else "合起来看的运行"
+        return (f"⚠ {who}（#{run['id']}）用的是分析 #{run['analysis_id']}，之后重新分析过（现在是 #{v.analysis['id']}）："
+                f"结局按 sid 对到最新的图上，{newer}；之后改动的代码有没有测试走到，要重新运行测试才知道。\n\n")
+
+    def _merged(self, v: _View) -> MergedView | None:
+        """合起来看的测试情况（v 的图上；没有有路径的运行时 None）。一次运行的路径读不出来、刚被清理掉时当它不在。"""
+        def uncovered(run_id: int) -> Uncovered | None:
+            try:
+                return self._uncovered_of(v, run_id)
+            except ToolError:
+                return None
+
+        return merged_view(self.store, v.project["id"], v.analysis["id"], v.graph, Path(v.project["root"]), uncovered)
 
     def _outcome_row(self, g: ProjectGraph, o: Outcome) -> str:
         fg = g.functions.get(g.sids.get(o.function) or o.function)
@@ -1812,6 +1876,13 @@ def _top_names(sites: list[UnresolvedSite]) -> str:
     """这些调用里最常见的几个名字："commit 88、execute 60、where 54"。"""
     counts = Counter(s.name.rpartition(".")[2] for s in sites)
     return "、".join(f"{name} {n}" for name, n in counts.most_common(3))
+
+
+def _partial_word(run: dict) -> str:
+    """一次部分运行怎么称呼：只跑功能线「X」的运行 / 命令行只跑一部分测试的运行。"""
+    if run_kind(run) == "cli":
+        return "命令行只跑一部分测试的运行"
+    return f"只跑功能线「{(run.get('scope') or {}).get('line_title', '')}」的运行"
 
 
 def _run_head(run: dict) -> str:

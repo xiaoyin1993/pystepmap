@@ -1,8 +1,8 @@
 # 命令行和记录插件
 
-五个命令（analyze、check、serve、mcp、verify）、分析配置、入口怎么认、哪些调用是步骤，以及 pytest 记录插件。回到 [README](../README.md)。
+六个命令（analyze、check、serve、mcp、test、verify）、分析配置、入口怎么认、哪些调用是步骤，以及 pytest 记录插件。回到 [README](../README.md)。
 
-## 五个命令
+## 六个命令
 
 ### analyze：分析项目，输出图
 
@@ -76,6 +76,43 @@ uv run pystepmap check /path/to/project --treat-as-marked dbos --files app/workf
 ### mcp：给 Claude Code 用的 MCP 服务
 
 见 [在 Claude Code 里使用](claude-code.md)。启动时打不开数据目录会在标准错误说明原因，退出码 2；标准输出只有协议消息。
+
+### test：跑测试命令，顺带把走过的路径记进平台
+
+```bash
+pystepmap test -- uv run pytest tests/test_orders.py -q
+pystepmap test -- 'PYTHONPATH=src:$PYTHONPATH pytest -q'      # 要 && 或设 PYTHONPATH 时整条用单引号括起来
+pystepmap test --project shop -- uv run pytest -q              # 不在项目目录里时指定项目（id 或名字）
+```
+
+在**当前目录**用 `/bin/sh -c` 跑 `--` 之后的命令，挂上记录插件（和平台跑测试同一个），输出和退出码跟直接跑一样；
+跑完把这次运行存进平台的库（平台不用开着），在测试输出之后加几行（不超过 6 行）说这次走到了哪些功能线、还有几个结局没有
+测试走到、还有几条线没有任何测试走过、几条改过之后没再跑过测试：
+
+```
+pystepmap：记下运行 #31（12 个用例，全部通过），走到 2 条功能线：
+  账户转账 — 还有 2 个结局没有测试走到
+  算手续费 — 结局都走到了
+另有 4 条功能线没有任何测试走过，2 条改过之后没再跑过测试（MCP 的 list_flows 里有标记）
+```
+
+- `--` 之后**只有一个参数**时原样交给 `sh -c`；**多个参数**时每段按 shell 的写法加引号再拼。
+- 项目：给了 `--project` 用它；否则用当前目录所在的、平台上已添加的项目。图过期时先重新分析（不打印）。
+- **不记录、照样跑**，只多一行"pystepmap：……，这次没有记录"：当前目录不在平台的项目里；项目正被平台或 MCP 分析、
+  跑测试（不等）；命令里给 `PYTHONPATH` 赋了值又没接上原来的（会挡住记录插件）；分析、准备出错；pystepmap 自己出错。
+  记录插件导入失败时（pytest 以退出码 4 退出、一个测试都没跑）不带它重跑一遍（命令里 `&&` 前面的部分会再跑一次）。
+  被测项目的 Python 低于 3.12 时测试照常跑完，运行照存（没有路径，算部分运行），汇总只说这一句（"没有记下走过的路径"）。
+- **什么时候算全量**：插件记下这次没有缩小范围——命令行里给的测试路径不比 `testpaths`（没配时是 rootdir；项目自己
+  没有 pytest 配置、rootdir 是上层的大仓库时按项目根算）窄，命令行和环境变量 `PYTEST_ADDOPTS` 里没有 `-k`、`-m`（连写的
+  `-vk` 也算）、`--lf`、`--sw`、`--deselect`、`--ignore`、`--ignore-glob`，不是 `--co`、`--setup-plan`、`--setup-only`、
+  `--fixtures`、`--markers` 这些不跑测试的，没有因 `-x` / `--maxfail` 中途停下——并且命令跑完了、记下了路径、至少有一个
+  用例，就记成全量运行（和平台上点的一样，运行列表里标"命令行（全量）"），合起来看的底子跟着更新；否则记成部分运行。
+  所以没配 `testpaths` 的项目，`pytest tests` 算部分运行，`pytest` 才算全量。
+- 不加平台跑测试时的 `-p no:cacheprovider`、`PYTHONDONTWRITEBYTECODE=1`：`--lf`、`--sw` 照常可用。不设超时。
+- Ctrl+C：中断整个测试进程组，存一条"已取消"的运行，退出码 130。
+- 存多少：全量的、只跑一条线的运行各留最近 5 次（最近一次有路径的全量总留着：没有路径的全量——取消、没收到记录——
+  再多也不挤掉它）；命令行的部分运行留最近一次全量之后的最多 50 次。
+- 不支持 Windows（照跑命令，不记录）。
 
 ### verify：用真实执行核对图
 

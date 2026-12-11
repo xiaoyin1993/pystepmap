@@ -229,3 +229,35 @@ def test_remove_lock_without_fcntl(tmp_path, monkeypatch):
     unlock_project(try_lock_project(home, "nofc01"))
     monkeypatch.setattr(locks, "fcntl", None)
     assert locks.remove_lock(home, "nofc01") is True and not locks.lock_path(home, "nofc01").exists()
+
+
+# ---------- 谁拿着锁（holder 文件） ----------
+
+def test_holder_says_who_holds_the_lock_while_it_is_held(tmp_path):
+    """命令行拿锁时留一个小文件说明在做什么（0600）；锁被拿着、写文件的进程还在时 holder 返回它，放锁后 None。"""
+    fd = try_lock_project(tmp_path, "p1")
+    locks.write_holder(tmp_path, "p1", "cli_tests")
+    path = tmp_path / "locks" / "p1.holder"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert locks.holder(tmp_path, "p1") == "cli_tests"
+    unlock_project(fd)
+    assert locks.holder(tmp_path, "p1") is None  # 锁放了：文件还在也不算
+    locks.clear_holder(tmp_path, "p1")
+    assert not path.exists()
+    locks.clear_holder(tmp_path, "p1")  # 没有时什么都不做
+
+
+def test_holder_is_ignored_when_the_process_is_gone(tmp_path):
+    """写文件的进程已经不在了（锁可能被别人拿着）：不算。文件坏了也不算。"""
+    fd = try_lock_project(tmp_path, "p2")
+    try:
+        path = tmp_path / "locks" / "p2.holder"
+        dead = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True,
+                              check=True).stdout.strip()
+        path.write_text(f'{{"pid": {dead}, "what": "cli_tests"}}', encoding="utf-8")
+        assert locks.holder(tmp_path, "p2") is None
+        path.write_text("{坏的", encoding="utf-8")
+        assert locks.holder(tmp_path, "p2") is None
+        assert locks.holder(tmp_path, "nobody") is None
+    finally:
+        unlock_project(fd)

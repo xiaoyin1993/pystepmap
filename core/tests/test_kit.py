@@ -51,9 +51,11 @@ def test_install_writes_skill_hook_settings_mcp_and_manifest(tmp_path):
     dbos = (tmp_path / kit.SKILL_DIR / "dbos.md").read_text(encoding="utf-8")
     req = (tmp_path / kit.SKILL_DIR / "requirements.md").read_text(encoding="utf-8")
     routes = (tmp_path / kit.SKILL_DIR / "routes.md").read_text(encoding="utf-8")
+    examples = (tmp_path / kit.SKILL_DIR / "examples.md").read_text(encoding="utf-8")
+    assert "SM001" in examples and "(examples.md)" in skill
     assert "raise HTTPException" in routes and not [w for w in kit.FORBIDDEN if w in routes] and kit.CMD not in routes
     assert f"`{kit.SKILL_DIR}/{kit.OPENSPEC_NAME}`" in req and "get_requirement" in req
-    for text in (skill, dbos, req):
+    for text in (skill, dbos, req, examples):
         assert not [w for w in kit.FORBIDDEN if w in text] and kit.CMD not in text
     assert "在本项目里" in skill and f"`{kit.HOOK_FILE}`" in skill and f"{cmd[0]}" in skill
     assert f"{kit.SKILL_DIR}/{kit.EXAMPLE_NAME}" in skill and (tmp_path / kit.SKILL_DIR / kit.EXAMPLE_NAME).is_file()
@@ -65,13 +67,13 @@ def test_install_writes_skill_hook_settings_mcp_and_manifest(tmp_path):
     assert mcp == {"mcpServers": {"pystepmap": {"command": cmd[0], "args": [*cmd[1:], "mcp"]}}}
     manifest = json.loads((tmp_path / kit.MANIFEST).read_text(encoding="utf-8"))
     assert sorted(manifest["files"]) == sorted([f"{kit.SKILL_DIR}/SKILL.md", f"{kit.SKILL_DIR}/dbos.md", f"{kit.SKILL_DIR}/requirements.md",
-                                                f"{kit.SKILL_DIR}/routes.md",
+                                                f"{kit.SKILL_DIR}/routes.md", f"{kit.SKILL_DIR}/examples.md",
                                                 f"{kit.SKILL_DIR}/{kit.EXAMPLE_NAME}",
                                                 f"{kit.SKILL_DIR}/{kit.OPENSPEC_NAME}", kit.HOOK_FILE])
     assert manifest["mcp_previous"] is None and manifest["mcp_file_created"] is True
     # 再装一次：什么都不用写
     again = kit.plan_install(tmp_path)
-    assert again.files == {} and again.settings is None and again.mcp is None and len(again.unchanged) == 7
+    assert again.files == {} and again.settings is None and again.mcp is None and len(again.unchanged) == 8
     before = tree(tmp_path)
     kit.apply_install(again)
     assert tree(tmp_path) == before
@@ -328,3 +330,12 @@ def test_installed_skill_self_check_commands_really_check_the_example(tmp_path):
     r = subprocess.run(draw, shell=True, cwd=tmp_path, capture_output=True, text=True, check=False)
     assert r.returncode == 0, r.stderr
     assert "step 查询请求状态" in r.stdout and "-->" in r.stdout
+
+
+def test_every_substitution_matches_text_in_its_own_source_file():
+    """每张替换表的源文本都在它要换的那个文件里（拆文件时表要跟着拆）。"""
+    src = kit.asset_sources()
+    for key, subs in (("skill", kit.SKILL_SUBS), ("examples", kit.EXAMPLES_SUBS), ("dbos", kit.DBOS_SUBS),
+                      ("requirements", kit.REQUIREMENTS_SUBS)):
+        text = src[key].read_text(encoding="utf-8")
+        assert [old for old, _ in subs if old not in text] == [], key

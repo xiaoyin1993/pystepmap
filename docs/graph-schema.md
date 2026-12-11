@@ -207,7 +207,7 @@
 | `case` | `match` 判断的一个分支，label 是模式原文（带守卫时 `模式 if 守卫`；最长 80 字，被截断时完整的在 `label_full`）；没有兜底分支时另有一条 label 为 `都不匹配` 的，越过整个 `match` |
 | `loop_each` | 循环节点 → 循环体 |
 | `loop_back` | 循环体正常走完或 `continue`，回到循环节点 |
-| `loop_exit` | 循环节点 → 循环之后（或 `else` 体）：循环正常结束 |
+| `loop_exit` | 循环节点 → 循环之后（或 `else` 体）：循环正常结束。条件恒为真的 `while`（`while True`、`while 1`）没有这条边：它只从 `break` 出去 |
 | `break` | `break`：跳到循环之后 |
 | `raise` | 异常的落脚点：从 `try` 体的入口节点（某条路径在 `try` 体里没有节点时，从 `try` 之前的节点）连到每个捕获节点；处理体为空（只写日志）的 `except` 吞掉异常后照常往下，连到 `try` 之后；有 `finally` 时也连到 `finally` 体 |
 | `finally` | 进入 `finally` 体：`try` / `except` / `else` 里的结局节点，和穿过 `finally` 的 `break` / `continue` |

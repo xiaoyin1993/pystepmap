@@ -1338,3 +1338,19 @@ def handler(x):
     assert rows[2] == '    是 →（这条分支没有节点，只赋值：status = "skipped"）接着往下'
     assert rows[4:6] == ['      是 →（这条分支没有节点，只赋值：status = "late"）接着往下',
                          '      否 →（这条分支没有节点，只赋值：status = "pending"）接着往下']
+
+
+def test_outline_of_an_endless_loop(tmp_path):
+    """while True 没有"循环结束"：大纲照常出，循环之后什么都不接，也没有"执行到函数末尾"。"""
+    src = """\
+from app.lib import load, save
+
+
+def spin(items):
+    while True:
+        load(items)
+        save(items)
+"""
+    text = outline_of(tmp_path, src, "spin")
+    assert "循环 while True" in text and "读取（load）" in text and "保存（save）" in text
+    assert "执行到函数末尾" not in text and "循环结束" not in text

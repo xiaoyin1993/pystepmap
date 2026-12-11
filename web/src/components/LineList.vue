@@ -11,6 +11,9 @@
 // 流程差异的标记（"有变化""新增"、"只看有变化的"、已删除的功能线、不在功能线上的函数）只在"流程设计"页签里出现。
 // "运行路径"页签里测试命令在跑时，有函数执行过的功能线标题旁有一个蓝色小点（悬停："已到 m / n 个函数"）；最近一次刷新时
 // 执行过的函数变多了的线，小点外面多一圈（找得到刚走到的线）。列表的顺序不变。
+// 测试情况（合起来看：最近一次全量运行和之后的运行，runstate.ts 的 testState）：没有测试走过的线一个灰色空心小圈，改过之后
+// 没再跑过测试的一个琥珀色空心小圈（悬停说明、按哪些运行算的）；在哪个页签都有，看变更记录时、还没有测试运行的记录时、
+// 旧版后端没有时不标。
 // 项目里有需求（.pystepmap/requirements/，state.ts 的 requirements）时列表上方有"功能线 / 需求"两个小页签，切到需求时
 // 下面换成需求列表（RequirementList.vue）；没有需求、旧版后端时不出现。
 // 看变更记录时（state.ts 的 review）：列的是那条记录当时的图里的功能线，"有变化""新增""只看有变化的"、已删除的功能线
@@ -20,8 +23,8 @@ import { NEmpty, NScrollbar } from 'naive-ui'
 import type { DisplayLine } from '../overrides'
 import { loadFolded, saveFolded, toggled } from '../groupFold'
 import { groupLines } from '../overrides'
-import { liveFresh, liveLines } from '../runstate'
-import { liveLineTitle } from '../runview'
+import { liveFresh, liveLines, testState } from '../runstate'
+import { liveLineTitle, testMark } from '../runview'
 import {
   canvasGraph,
   diffView,
@@ -70,6 +73,8 @@ interface Item {
   /** 运行中：有函数执行过时小点的说明（没有时 null）；fresh：最近一次刷新时变多了 */
   live: string | null
   fresh: boolean
+  /** 测试情况的小圈：没有测试走过 / 改过之后没再跑过测试；有测试走过、不知道时 null */
+  test: { kind: 'none' | 'stale'; title: string } | null
   hay: string
 }
 
@@ -79,9 +84,19 @@ function liveOf(sid: string): string | null {
   return c && c.functions > 0 ? liveLineTitle(c, liveFresh.value.has(sid)) : null
 }
 
+/**
+ * 这个项目的测试情况。看变更记录时不标（说的是现在的）；一次有记录的测试运行都没有时不标（每条线都会是"没有测试走过"，
+ * 满屏的圈什么也没说）
+ */
+const tests = computed(() => {
+  const t = testState.value
+  return t && t.project === projectId.value && t.state.basis !== null && !review.value ? t.state : null
+})
+
 const items = computed(() => {
   const p = canvasGraph.value
   if (!p) return []
+  const ts = tests.value
   return displayLines.value.map((d: DisplayLine): Item => {
     const l = d.line
     const fn = p.functions[l.id]
@@ -112,6 +127,7 @@ const items = computed(() => {
       stale: !review.value && (staleInfo.value.lineSids?.has(d.sid) ?? false),
       live: liveOf(d.sid),
       fresh: tab.value === 'run' && liveFresh.value.has(d.sid),
+      test: ts ? testMark(ts.lines[d.sid], ts.basis) : null,
       hay: `${d.titleFull} ${route ?? ''} ${name} ${d.group}`.toLowerCase(),
     }
   })
@@ -277,6 +293,15 @@ watch(
                   role="img"
                   aria-label="这条线涉及的代码改过了"
                   title="这条线涉及的代码改过了"
+                  data-tip-skip
+                />
+                <span
+                  v-if="it.test"
+                  class="li-test"
+                  :class="`t-${it.test.kind}`"
+                  role="img"
+                  :aria-label="it.test.title"
+                  :title="it.test.title"
                   data-tip-skip
                 />
                 <span

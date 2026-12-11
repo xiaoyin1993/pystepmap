@@ -998,6 +998,19 @@ def test_run_the_tests_of_the_transfer_example(store, transfer):
     assert not any(transfer.rglob("__pycache__")) and not (transfer / ".pytest_cache").exists()  # 没在项目里写东西
 
 
+def test_a_run_stores_the_prints_of_the_lines_it_walked(store, transfer):
+    """存运行时给它走过的每条线记下指纹（按这次用的图、存的时候的源码），平台上跑的不带 via。"""
+    from pystepmap_server.merged import line_print
+
+    pid = with_command(store, transfer)
+    r = run_now(store, pid)
+    s = store.get_run(pid, r["run_id"])["summary"]
+    sid = "line:transfer_workflow.py::TransferWorkflow.run"
+    assert set(s["line_prints"]) == {sid} and "via" not in s
+    graph = from_json(store.graph_json(store.latest_analysis(pid)["id"]))
+    assert s["line_prints"][sid] == line_print(graph, transfer, next(ln for ln in graph.lines if ln.sid == sid))
+
+
 def test_processing_a_run_ignores_the_progress_lines(store, transfer, monkeypatch, tmp_path):
     """记录文件里的进度行（{"collected"}、{"start"}，运行中看进度用）不影响运行的处理：去掉它们再核对、汇总，存下的
     汇总、每个测试、运行路径、函数索引一个字节都不差。"""
@@ -1506,13 +1519,14 @@ def test_flows_follow_the_style_and_read_well_on_pystepmaps_own_canvas():
     routes = [ln for ln in server_lines if graph.functions[ln.root.function].file == API_FILE]
     assert len(routes) >= 25 and all(ln.kind == "route" and ln.group == "api" and CJK.search(ln.title) for ln in routes), \
         [(ln.title, ln.kind, ln.group) for ln in routes if not CJK.search(ln.title)]
-    assert len(server_lines) - len(routes) == 5
+    assert len(server_lines) - len(routes) == 6
     assert {q: (ln.title, ln.group, ln.kind) for q, ln in mine.items()} == {
         "add_project": ("添加项目", "项目管理", "workflow"),
         "reanalyze_project": ("重新分析", "项目管理", "workflow"),
         "remove_project": ("删除项目", "项目管理", "workflow"),
         "acknowledge_changes": ("标记流程变化已看过", "项目管理", "workflow"),
         "run_project_tests": ("运行测试并核对", "项目管理", "workflow"),
+        "run_cli_tests": ("命令行跑测试并记下来", "项目管理", "workflow"),
     }
     for ln in mine.values():
         fg = graph.functions[ln.root.function]
@@ -1786,19 +1800,50 @@ def test_a_test_walks_a_line_only_when_it_ran_the_lines_entry(store, tmp_path):
     """共用的深层函数（audit）两条线都涉及：只调用了它、或者只调用了线上一个步骤的测试不算走过这条线；只有执行过
     入口（工作流函数）的才算——挑测试和接口的 on_line 是同一个标准。"""
     from pystepmap.model import from_json
-    from pystepmap_server.shared import line_entries, tests_on_line
+    from pystepmap_server.shared import line_entries
+    from pystepmap_server.testflows import pick_line_tests
 
     root = tmp_path / "work" / "shared"
     (root / "tests").mkdir(parents=True)
     (root / "flows2.py").write_text(SHARED_HELPER, encoding="utf-8")
     (root / "tests" / "test_two.py").write_text(SHARED_TESTS, encoding="utf-8")
     pid = with_command(store, root)
-    full = run_now(store, pid)["run_id"]
-    graph = from_json(store.graph_json(store.latest_analysis(pid)["id"]))
+    run_now(store, pid)
+    aid = store.latest_analysis(pid)["id"]
+    graph = from_json(store.graph_json(aid))
     line_a = next(ln for ln in graph.lines if ln.sid == LINE_A)
     assert [graph.functions[k].qualname for k in line_entries(graph, line_a)] == ["flow_a"]
-    assert tests_on_line(store, pid, full, graph, LINE_A) == [T + "test_a"]
-    assert tests_on_line(store, pid, full, graph, LINE_B) == [T + "test_b"]
+    assert pick_line_tests(store, pid, aid, LINE_A)["tests"] == [T + "test_a"]
+    assert pick_line_tests(store, pid, aid, LINE_B)["tests"] == [T + "test_b"]
     r = run_now(store, pid, line=LINE_A)
     run = store.get_run(pid, r["run_id"])
     assert [t["test"] for t in run["tests"]] == [T + "test_a"] and run["scope"]["tests"] == 1
+
+
+def test_pick_line_tests_finds_a_test_first_seen_in_a_partial_run(store, tmp_path):
+    """名单按合起来看挑：全量之后才在命令行部分运行里出现的测试也在名单里；一次有路径的运行都没有时说先跑一次。"""
+    import json as _json
+
+    from pystepmap_server.testflows import pick_line_tests
+    from test_merged import EXTRA, EXTRA_TEST
+
+    root = tmp_path / "work" / "two"
+    shutil.copytree(TRANSFER, root, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+    (root / "extra.py").write_text(EXTRA, encoding="utf-8")
+    pid = add_project(store, str(root), None, None)["project_id"]
+    fee = "line:extra.py::quote_fee"
+    aid = store.latest_analysis(pid)["id"]
+    none = pick_line_tests(store, pid, aid, fee)
+    assert none["code"] == "no_full_run" and "pystepmap test" in none["reason"]
+    command = f"{shlex.quote(sys.executable)} -m pytest tests -q -p no:cacheprovider"
+    store.set_test_command(pid, command)
+    store.confirm_test_command(pid, command)
+    assert run_now(store, pid)["kind"] == "ok"
+    aid = store.latest_analysis(pid)["id"]
+    assert pick_line_tests(store, pid, aid, fee)["code"] == "no_tests"
+    (root / "tests" / "test_extra.py").write_text(EXTRA_TEST, encoding="utf-8")  # 全量之后才写的测试
+    r = run_now(store, pid)
+    with sqlite3.connect(store.path) as con:
+        con.execute("UPDATE runs SET scope_json = ? WHERE id = ?", (_json.dumps({"kind": "cli"}), r["run_id"]))
+    picked = pick_line_tests(store, pid, store.latest_analysis(pid)["id"], fee)
+    assert picked["ok"] and picked["tests"] == ["tests/test_extra.py::test_normal_fee"]

@@ -3,7 +3,7 @@
 
 用法：PYSTEPMAP_GRAPH=g.json PYSTEPMAP_TRACE_OUT=t.jsonl python -m pytest -p pystepmap.trace …
 两个环境变量都设置时才工作，否则什么都不做；工作时 pytest 的汇总里有一行：记了几个函数、写到哪个文件，
-或者让插件停用的错误。输出每行一条 JSON，有六种：
+或者让插件停用的错误（PYSTEPMAP_QUIET=1 时只说错误）。输出每行一条 JSON，有八种：
 - 执行记录：
   {"fn": key, "test": node id, "lines": [...], "ns": [...], "exit": "return"|"raise", "exc": 类型名|null,
    "calls": [[被调函数 key, 行号], ...], "icalls": [[被调函数 key, 行号], ...], "n": 次数}
@@ -18,6 +18,11 @@
   （pytest_collection_finish，挑选之后的；pytest-xdist 的每个工作进程各写一行，读的时候取最大的）；每个测试（参数化
   的每个用例）开始时一行 {"start": node id}（pytest_runtest_logstart，同样去掉参数化后缀）。只有这一个字段。xdist 的
   主进程不写（它不收集、不跑测试，转来的 logstart 由真正跑测试的工作进程自己写过了）。每个测试多一次整块追加。
+- 这次有没有缩小范围（pytest 结束时一行，pytest_sessionfinish；xdist 只在主进程写）：
+  {"selection": {"narrowed": [原因…], "complete": 跑到了最后}}，原因见 narrowing_reasons；complete 是退出码 0 或 1、
+  而且没有因 -x / --maxfail 中途停下。pystepmap.progress.read_selection 读；核对、运行路径都不看。
+- 被测项目的 Python 没有 sys.monitoring（3.12 以前）：{"unsupported": "python 3.11"}，紧跟版本头；插件什么都不记、
+  汇总里不说话，测试照常跑（模块照样能导入）。
 文件的第一行是格式和版本 {"v": 1, "format": "pystepmap-trace"}（文件是空的时候才写；几个进程同时开始时可能有几行）。
 格式只加不改：读的时候不认识的字段忽略，没有 fn 的行不是执行记录（核对跳过）；没有 ns 的执行记录（这个字段之前的
 插件写的）就是没有耗时。阶段 6 之前的 pystepmap verify 读不了带测试结果行的文件（它把没有 fn 的行当成坏行），要用
@@ -95,25 +100,39 @@ import atexit
 import dis
 import json
 import os
+import shlex
 import sys
 import threading
 import time
 from contextlib import suppress
 from inspect import CO_ASYNC_GENERATOR, CO_COROUTINE, CO_GENERATOR
 from operator import add, sub
+from pathlib import Path
 from types import CodeType, FrameType
 
-_MON = sys.monitoring
-_EV = _MON.events
+_MON = getattr(sys, "monitoring", None)  # 3.12 以前没有：插件照样能导入，什么都不记（见 pytest_configure）
+_EV = None if _MON is None else _MON.events
 _TOOL_IDS = (4, 3)  # 0/1/2/5 是调试器、覆盖率、性能分析、优化器的约定编号
 _TOOL_NAME = "pystepmap"
-_GLOBAL_EVENTS = _EV.PY_START | _EV.PY_UNWIND
-_LOCAL_EVENTS = _EV.LINE | _EV.PY_RETURN
+_GLOBAL_EVENTS = 0 if _EV is None else _EV.PY_START | _EV.PY_UNWIND
+_LOCAL_EVENTS = 0 if _EV is None else _EV.LINE | _EV.PY_RETURN
 _SELF = os.path.realpath(__file__)  # 分析 pystepmap 自己时本文件也在图里，但插件不记录自己
 _DEFAULT_MAX_LINES = 20000
 _GENERATOR_FLAGS = CO_GENERATOR | CO_ASYNC_GENERATOR
 _HEADER = {"v": 1, "format": "pystepmap-trace"}  # 记录文件的第一行
 _ONLY_ENV = "PYSTEPMAP_ONLY_TESTS"  # 只跑名单里的测试：名单文件（JSON，测试 id 的列表）的路径
+_QUIET_ENV = "PYSTEPMAP_QUIET"  # 为 1 时汇总里只说插件的错误（命令行 pystepmap test 自己会说记了什么）
+# 命令行里缩小范围的选项 → 原因的写法（--last-failed 等长写法记成短的）
+_NARROW_LONG = {"--lf": "--lf", "--last-failed": "--lf", "--sw": "--sw", "--stepwise": "--sw", "--sw-skip": "--sw",
+                "--stepwise-skip": "--sw", "--deselect": "--deselect", "--ignore": "--ignore",
+                "--ignore-glob": "--ignore-glob"}
+_NARROW_SHORT = "km"  # -k、-m（连写在别的短选项后面也算：-vk）
+_SHORT_WITH_VALUE = "kmpcoWrn"  # 连写的短选项里这些字母之后是它的值（-kfoo、-rA、-pno:x、-n4），不再往后看
+# 根本不跑测试的选项（只收集、只排 fixture、只列 fixture / 标记）：config.option 上的名字 → 原因。--setup-plan 会顺带
+# 打开 setuponly，所以它在前、两个只记一个
+_NOT_RUNNING = (("collectonly", "--co"), ("setupplan", "--setup-plan"), ("setuponly", "--setup-only"),
+                ("showfixtures", "--fixtures"), ("show_fixtures_per_test", "--fixtures-per-test"),
+                ("markers", "--markers"))
 _INDIRECT_DEPTH = 64  # 间接调用：直接调用方之上最多再找几帧
 # 相同执行的时刻攒一批再一起逐项相加，比每次执行都加一遍省：攒到 64 次、或者攒下的整数到 4096 个时加一次
 _MERGE_RUNS, _MERGE_INTS = 64, 4096
@@ -177,13 +196,14 @@ _ACTIVE = "_pystepmap_trace_active"
 _skipped: str | None = None  # 这次 pytest 运行里已经在记录的另一份插件（模块名，或它占的工具编号）
 _second: int | None = None  # 自己启用之后又有一份不看记号的旧版插件启用了：它占的工具编号
 _relay = False  # 这个进程是 pytest-xdist 的主进程（只转工作进程的报告）：不写进度行
+_project: Path | None = None  # 图里的项目根（真实路径）：判断这次有没有缩小范围时，rootdir 在它上层就按它算
 
 
 # ---- 对外接口 ----
 
 def start(graph_path: str, out_path: str) -> None:
     """读入图，开始记录。图读不了、PYSTEPMAP_TRACE_MAX_LINES 不合法或启用失败时写一行 error，保持不工作；不抛异常。"""
-    global _tool, _out, _by_name, _marks, _max_lines, _error
+    global _tool, _out, _by_name, _marks, _max_lines, _error, _project
     stop()
     _out = os.path.abspath(out_path)  # 每次写出都会重新打开：固定成绝对路径，被测测试 chdir 也写进同一个文件
     _real.clear()
@@ -192,7 +212,8 @@ def start(graph_path: str, out_path: str) -> None:
     try:
         _write_header()
         _max_lines = _max_lines_from_env()
-        _by_name, _marks = _load_graph(graph_path)
+        _by_name, _marks, root = _load_graph(graph_path)
+        _project = Path(root)
         _tool = _claim_tool()
         for event, callback in ((_EV.PY_START, _on_start), (_EV.LINE, _on_line),
                                 (_EV.PY_RETURN, _on_return), (_EV.PY_UNWIND, _on_unwind)):
@@ -222,6 +243,9 @@ def pytest_configure(config) -> None:
     global _session, _skipped
     graph, out = os.environ.get("PYSTEPMAP_GRAPH"), os.environ.get("PYSTEPMAP_TRACE_OUT")
     if graph and out:
+        if _MON is None:  # 3.12 以前：只写一行说明，什么都不记，汇总里也不说话
+            _note_unsupported(out)
+            return
         owner = getattr(sys, _ACTIVE, None)
         if owner is not None and owner != __name__:  # 另一份插件已经在记录这次运行
             _skipped = owner
@@ -266,8 +290,104 @@ def _other_pystepmap_tool() -> int | None:
     return None
 
 
+def pytest_sessionfinish(session, exitstatus) -> None:
+    """pytest 结束：写一行这次有没有缩小范围、有没有跑到最后（xdist 的工作进程不写，主进程写）。出错时写一行 error，
+    不写这一行（读的一方当部分运行）。"""
+    if not _session or not _out:
+        return
+    try:
+        config = session.config
+        if getattr(config, "workerinput", None) is not None:
+            return
+        complete = int(exitstatus) in (0, 1) and not session.shouldstop and not session.shouldfail
+        _append(json.dumps({"selection": {"narrowed": narrowing_reasons(config), "complete": complete}},
+                           ensure_ascii=False) + "\n")
+    except Exception as e:  # noqa: BLE001 —— 插件出任何错都不让被测测试失败
+        _write_error(e)
+
+
+def narrowing_reasons(config) -> list[str]:
+    """这次 pytest 运行比项目平时全跑的范围窄的原因，按发现的先后、不重复：
+    - 根本不跑测试的：--co、--setup-plan、--setup-only、--fixtures、--fixtures-per-test、--markers；
+    - 命令行（config.invocation_params.args）和环境变量 PYTEST_ADDOPTS 里（ini 的 addopts 不算：那是项目平时的跑法）的
+      -k、-m（含 -kfoo、连写在别的短选项后面的 -vk foo）、--lf、--sw、--deselect、--ignore、--ignore-glob（含
+      --last-failed、--stepwise、--sw-skip 这些写法、--opt=值）；
+    - "路径 <参数原文>"：命令行给的测试路径里有带 :: 的、是文件的、或者这些目录合起来没有盖住 testpaths（没配时是
+      rootdir）的每一个目录——没盖住时列出每个不是 rootdir（或它上层）的目录参数；
+    - "子目录"：没给路径、在 rootdir 下面的子目录里跑的（pytest 只收集这个子目录）。
+    项目自己没有 pytest 配置、rootdir 是它上层的目录（大仓库里的一个项目）时，"全部"指项目根下的全部：在项目根（或更上层）
+    不给路径地跑、给的目录盖住项目根都不算缩小，上层的 testpaths 不看。"""
+    reasons: list[str] = []
+
+    def note(reason: str) -> None:
+        if reason not in reasons:
+            reasons.append(reason)
+
+    for name, reason in _NOT_RUNNING:
+        if getattr(config.option, name, False) and not (name == "setuponly" and "--setup-plan" in reasons):
+            note(reason)
+    for arg in [*_env_addopts(), *map(str, config.invocation_params.args)]:
+        name = arg.split("=", 1)[0]
+        if name in _NARROW_LONG:
+            note(_NARROW_LONG[name])
+        elif arg.startswith("-") and not arg.startswith("--"):
+            for ch in arg[1:]:
+                if ch in _NARROW_SHORT:
+                    note(f"-{ch}")
+                if ch in _SHORT_WITH_VALUE or not ch.isalpha():
+                    break
+    root = Path(str(config.rootpath)).resolve()
+    here = Path(str(config.invocation_params.dir)).resolve()
+    inner = _project if _project is not None and root in _project.parents else None
+    source = getattr(getattr(config, "args_source", None), "name", "")
+    if source == "TESTPATHS":
+        return reasons
+    if inner is not None:
+        root = inner
+    if source == "INVOCATION_DIR":
+        if here != root and here not in root.parents:
+            note("子目录")
+        return reasons
+    dirs: list[tuple[str, Path]] = []
+    for arg in map(str, config.args):
+        path = (here / arg.split("::", 1)[0]).resolve()
+        if "::" in arg or not path.is_dir():
+            note(f"路径 {arg}")
+        else:
+            dirs.append((arg, path))
+    wanted = [root] if inner is not None else _testpath_dirs(config, root) or [root]
+    if not all(any(d == w or d in w.parents for _, d in dirs) for w in wanted):
+        for arg, d in dirs:
+            if d != root and d not in root.parents:
+                note(f"路径 {arg}")
+    return reasons
+
+
+def _env_addopts() -> list[str]:
+    """环境变量 PYTEST_ADDOPTS 里的参数（这次的跑法，和命令行上写的一样算；ini 的 addopts 才是项目平时的跑法）。"""
+    try:
+        return shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
+    except ValueError:
+        return []
+
+
+def _testpath_dirs(config, root: Path) -> list[Path]:
+    """ini 的 testpaths（可以有通配符）对应的目录，绝对路径；没配时空。"""
+    out: list[Path] = []
+    for entry in config.getini("testpaths") or []:
+        entry = str(entry)
+        hits = sorted(root.glob(entry)) if any(c in entry for c in "*?[") else [root / entry]
+        out += [h.resolve() for h in hits]
+    return out
+
+
 def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
-    """pytest 的汇总里说一行：记了几个函数、写到哪个文件，或者让插件停用的错误；没启用（另一份插件在记录）时说一句。"""
+    """pytest 的汇总里说一行：记了几个函数、写到哪个文件，或者让插件停用的错误；没启用（另一份插件在记录）时说一句。
+    PYSTEPMAP_QUIET=1 时只说让插件停用的错误。"""
+    if os.environ.get(_QUIET_ENV) == "1":
+        if _session and _error is not None:
+            terminalreporter.write_line(f"pystepmap 记录插件已停用：{_error}（记录文件 {_out}）")
+        return
     if _skipped is not None:
         terminalreporter.write_line(f"pystepmap 记录插件 {__name__}：这次运行已经由 {_skipped} 在记录，不再重复记录")
         return
@@ -635,6 +755,16 @@ def _write_header() -> None:
         os.close(fd)
 
 
+def _note_unsupported(out: str) -> None:
+    """没有 sys.monitoring：记录文件里写版本头和一行 {"unsupported": "python 3.x"}。不抛异常。"""
+    global _out
+    _out = os.path.abspath(out)
+    v = sys.version_info
+    with suppress(Exception):
+        _write_header()
+        _append(json.dumps({"unsupported": f"python {v.major}.{v.minor}"}) + "\n")
+
+
 def _write_error(e: BaseException) -> None:
     global _error
     text = f"{type(e).__name__}: {e}"
@@ -696,9 +826,9 @@ def _max_lines_from_env() -> int:
     return value
 
 
-def _load_graph(path: str) -> tuple[dict[tuple[str, str], list[tuple[int, str]]], dict[str, frozenset[int]]]:
-    """(按文件和限定名找函数的表, 函数 key -> 节点头部所在的行)。节点头部：开始节点以外、行号不为 0 的节点的
-    line 到 end_line。"""
+def _load_graph(path: str) -> tuple[dict[tuple[str, str], list[tuple[int, str]]], dict[str, frozenset[int]], str]:
+    """(按文件和限定名找函数的表, 函数 key -> 节点头部所在的行, 项目根的真实路径)。节点头部：开始节点以外、行号不为 0
+    的节点的 line 到 end_line。"""
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict) or data.get("schema_version") != 1:
@@ -713,7 +843,7 @@ def _load_graph(path: str) -> tuple[dict[tuple[str, str], list[tuple[int, str]]]
                                for ln in range(n["line"], max(n["line"], n.get("end_line", 0)) + 1))
     for entries in by_name.values():
         entries.sort()
-    return by_name, marks
+    return by_name, marks, os.path.realpath(root)
 
 
 def _match(code: CodeType) -> str | None:

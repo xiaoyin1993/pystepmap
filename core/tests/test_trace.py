@@ -10,11 +10,14 @@ import os
 import subprocess
 import sys
 from itertools import groupby
+from pathlib import Path
 
+import pytest
 from conftest import CORE_SRC, is_progress, one, recs_of, run_traced, write_files
 from pystepmap import trace
 from pystepmap.analyze import analyze_project
 from pystepmap.model import parse_key, to_json
+from pystepmap.progress import read_selection, read_unsupported
 
 
 def errors(recs: list[dict]) -> list[dict]:
@@ -1195,8 +1198,9 @@ def test_progress_lines_say_how_many_were_collected_and_when_each_test_starts(tm
     recs = run_traced(tmp_path, {"app/m.py": "def f(x):\n    return x\n"}, PROGRESS_TESTS, results=True, progress=True)
     t = "tests/test_x.py::"
     assert recs[0] == {"collected": 4}
+    assert recs[-1] == {"selection": {"narrowed": ["路径 tests/test_x.py"], "complete": True}}  # pytest 结束时那一行
     kinds = [("start", r["start"]) if "start" in r else ("result", r["test"]) if "outcome" in r
-             else ("fn", r["test"]) for r in recs[1:]]
+             else ("fn", r["test"]) for r in recs[1:-1]]
     assert kinds == [("start", t + "test_a"), ("fn", t + "test_a"), ("result", t + "test_a"),
                      ("start", t + "test_p"), ("fn", t + "test_p"), ("result", t + "test_p"),
                      ("start", t + "test_p"), ("fn", t + "test_p"), ("result", t + "test_p"),
@@ -1362,3 +1366,113 @@ def test_only_tests_runs_just_the_listed_tests_and_fails_closed(tmp_path):
     recs = run_traced(tmp_path / "e", files, PROGRESS_TESTS, results=True, progress=True, returncode=5,
                       env_extra={"PYSTEPMAP_ONLY_TESTS": str(only)})
     assert {"only": 1, "kept": 0} in recs and not [r for r in recs if "outcome" in r]
+
+
+# ---------- 旧版 Python、这次有没有缩小范围、安静模式 ----------
+
+SELECT_TESTS = "from app.m import f\ndef test_x():\n    assert f() == 1\ndef test_y():\n    assert f() == 1\n"
+
+
+def run_selected(tmp_path, args: list[str], *, ini: str | None = "[pytest]\ntestpaths = tests\n", tests: str = SELECT_TESTS,
+                 env_extra: dict[str, str] | None = None, returncode: int = 0, prelude: str = "",
+                 cwd: str = "") -> tuple[Path, str]:
+    """临时项目（app/m.py、tests/test_a.py、pytest.ini——ini 为 None 时没有），带插件在项目根跑 pytest + args，返回
+    (记录文件, 标准输出)。prelude 给出时在同一个解释器里先执行它再进 pytest（用来模拟没有 sys.monitoring 的旧版 Python）。"""
+    proj = tmp_path / "proj"
+    files = {"app/m.py": "def f():\n    return 1\n", "tests/test_a.py": tests}
+    write_files(proj, files if ini is None else {**files, "pytest.ini": ini})
+    graph = tmp_path / "graph.json"
+    graph.write_text(to_json(analyze_project(proj)), encoding="utf-8")
+    out = tmp_path / "trace.jsonl"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYSTEPMAP_", "PYTEST_"))}
+    env["PYTHONPATH"] = os.pathsep.join([str(CORE_SRC), str(proj)])
+    env |= {"PYSTEPMAP_GRAPH": str(graph), "PYSTEPMAP_TRACE_OUT": str(out), **(env_extra or {})}
+    argv = ["-p", "pystepmap.trace", "-q", *args]
+    code = f"{prelude}\nimport sys, pytest\nsys.exit(pytest.main({argv!r}))"
+    r = subprocess.run([sys.executable, "-c", code], cwd=proj / cwd, env=env, capture_output=True, text=True, timeout=120,
+                       check=False)
+    assert r.returncode == returncode, r.stdout + r.stderr
+    return out, r.stdout
+
+
+def test_plugin_imports_and_stays_quiet_without_sys_monitoring(tmp_path):
+    """被测项目的 Python 没有 sys.monitoring（3.12 以前）：插件照样能导入，测试照常跑完；记录文件里只有版本头和一行
+    {"unsupported": "python 3.x"}，没有执行记录；汇总里不说话。"""
+    out, stdout = run_selected(tmp_path, [], prelude="import sys\ndel sys.monitoring")
+    recs = [json.loads(x) for x in out.read_text(encoding="utf-8").splitlines()]
+    v = sys.version_info
+    assert recs == [{"v": 1, "format": "pystepmap-trace"}, {"unsupported": f"python {v.major}.{v.minor}"}]
+    assert "2 passed" in stdout and "pystepmap" not in stdout
+    assert read_unsupported(out) == f"python {v.major}.{v.minor}" and read_selection(out) is None
+
+
+@pytest.mark.parametrize("args, narrowed", [
+    ([], []), (["tests"], []), (["."], []),
+    (["tests/test_a.py"], ["路径 tests/test_a.py"]), (["tests/test_a.py::test_x"], ["路径 tests/test_a.py::test_x"]),
+    (["-k", "x"], ["-k"]), (["-kx"], ["-k"]), (["-m", "slow"], ["-m"]), (["--lf"], ["--lf"]),
+    (["--last-failed"], ["--lf"]), (["--sw"], ["--sw"]), (["--deselect", "tests/test_a.py::test_y"], ["--deselect"]),
+])
+def test_selection_line(tmp_path, args, narrowed):
+    """pytest 结束时写一行这次有没有缩小范围：命令行里的 -k / -m / --lf / --sw / --deselect，比 testpaths 窄的路径。"""
+    out, _ = run_selected(tmp_path, args, returncode=5 if args == ["-m", "slow"] else 0)
+    sel = read_selection(out)
+    assert sel["narrowed"] == narrowed
+    assert sel["complete"] is (args != ["-m", "slow"])  # 一个都没选中：pytest 以 5 结束，不算跑完
+
+
+@pytest.mark.parametrize("args, narrowed", [
+    (["--co"], ["--co"]), (["--collect-only"], ["--co"]), (["--setup-plan"], ["--setup-plan"]),
+    (["--setup-only"], ["--setup-only"]), (["--ignore=tests/test_a.py"], ["--ignore"]),
+    (["--ignore", "tests/test_a.py"], ["--ignore"]), (["--ignore-glob=*_a.py"], ["--ignore-glob"]),
+    (["-vk", "not zzz"], ["-k"]), (["-qm", "not zzz"], ["-m"]), (["-rA"], []), (["-pno:randomly"], []),
+])
+def test_more_ways_of_not_running_the_whole_suite(tmp_path, args, narrowed):
+    """只收集、只排 fixture、--ignore 掉一部分、连写的短选项（-vk）：都比全跑窄；-rA、-p 的值里有 k、m 不算。"""
+    code = 5 if args[0] in ("--ignore=tests/test_a.py", "--ignore", "--ignore-glob=*_a.py") else 0
+    out, _ = run_selected(tmp_path, args, returncode=code)
+    assert read_selection(out)["narrowed"] == narrowed
+
+
+def test_narrowing_from_pytest_addopts_counts(tmp_path):
+    """环境变量 PYTEST_ADDOPTS 里的 -k 也是这次的跑法（ini 的 addopts 才是项目平时的跑法）。"""
+    out, _ = run_selected(tmp_path, [], env_extra={"PYTEST_ADDOPTS": "-k 'not zzz'"})
+    assert read_selection(out)["narrowed"] == ["-k"]
+
+
+def test_running_from_a_subdirectory_is_narrowed(tmp_path):
+    """在子目录里不给参数地跑：只收集这个子目录（"子目录"）。"""
+    out, _ = run_selected(tmp_path, [], cwd="tests")
+    assert read_selection(out) == {"narrowed": ["子目录"], "complete": True}
+
+
+def test_project_inside_a_bigger_pytest_root_is_judged_from_the_project_root(tmp_path):
+    """项目自己没有 pytest 配置、上层目录（大仓库）有，rootdir 是上层：在项目根不给参数地跑、给 "." 都是项目的全部测试，
+    不算"子目录"、不看上层的 testpaths；在项目里的子目录跑仍是"子目录"。"""
+    (tmp_path / "pytest.ini").write_text("[pytest]\ntestpaths = other\n", encoding="utf-8")
+    out, _ = run_selected(tmp_path / "a", [], ini=None)
+    assert read_selection(out) == {"narrowed": [], "complete": True}
+    out, _ = run_selected(tmp_path / "b", ["."], ini=None)
+    assert read_selection(out) == {"narrowed": [], "complete": True}
+    out, _ = run_selected(tmp_path / "c", [], ini=None, cwd="tests")
+    assert read_selection(out) == {"narrowed": ["子目录"], "complete": True}
+
+
+def test_ini_addopts_marker_does_not_count_as_narrowing(tmp_path):
+    """ini 的 addopts 里的 -m 是项目平时的跑法，不算缩小范围。"""
+    out, _ = run_selected(tmp_path, [], ini='[pytest]\ntestpaths = tests\naddopts = -m "not slow"\n')
+    assert read_selection(out) == {"narrowed": [], "complete": True}
+
+
+def test_stopping_early_is_not_complete(tmp_path):
+    """-x 时第一个测试失败就停下：没跑到最后。"""
+    tests = "def test_x():\n    assert False\ndef test_y():\n    pass\n"
+    out, _ = run_selected(tmp_path, ["-x"], tests=tests, returncode=1)
+    assert read_selection(out) == {"narrowed": [], "complete": False}
+
+
+def test_quiet_mode_prints_no_summary_line(tmp_path):
+    """PYSTEPMAP_QUIET=1：汇总里不说记了几个函数（命令行自己会说）；插件出错时照样说。"""
+    out, stdout = run_selected(tmp_path, [], env_extra={"PYSTEPMAP_QUIET": "1"})
+    assert "pystepmap 记录：" not in stdout and read_selection(out)["complete"] is True
+    _, stdout = run_selected(tmp_path / "bad", [], env_extra={"PYSTEPMAP_QUIET": "1", "PYSTEPMAP_TRACE_MAX_LINES": "x"})
+    assert "pystepmap 记录插件已停用" in stdout

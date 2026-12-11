@@ -27,11 +27,16 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import shlex
 import signal
 import sys
 import threading
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .store import Store
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +50,14 @@ _busy_lock = threading.Lock()
 SERVER_NAME = "pystepmap"
 _BASE = (
     "pystepmap 把 Python 后端静态分析成业务流程图：每条功能线是一个入口（接口、后台任务、工作流）的流程，节点是一次步骤调用、"
-    "一个判断、一个循环或一个结局。改带流程的代码之前，先用 find_nodes（文件 + 行号）和 get_flow 看清要改的位置在哪条"
-    "功能线的哪个节点；改完调用 analyze_project 重新分析，再用 diff_flows 把流程的变化告诉用户。结果开头出现"
+    "一个判断、一个循环或一个结局。改流程代码前，先用 find_nodes（文件 + 行号）和 get_flow 看清要改的是哪条"
+    "功能线的哪个节点；改完调用 analyze_project：结果里就有这次的流程变化，据此告诉用户（只看哪些线变了给 detail=\"summary\"；"
+    "看累积的全部变化才用 diff_flows）。结果开头出现"
     "\"⚠ 代码已变更\"时图可能过期，先 analyze_project。不给 project 时用当前目录所在的项目。"
-    "代码不需要任何标记就能分析：接口（FastAPI、Flask）、后台任务（taskiq、Celery、DBOS）、命令行子命令、"
-    "`if __name__ == \"__main__\":` 里调用的函数都会各成一条功能线。新写了一个业务入口之后，analyze_project 再用 "
-    "list_flows 确认它在列表里；不在时（analyze_project 的结果会列出\"不在任何功能线上的函数\"），在它的 def 上面"
-    "（有装饰器时是第一个装饰器上面）加一行注释 `# pystepmap: 入口 <中文标题>` 再重新分析，这样写一定成线，不用装任何包。"
+    "不用任何标记：接口（FastAPI、Flask）、后台任务（taskiq、Celery、DBOS）、命令行子命令、"
+    "`if __name__ == \"__main__\":` 里调用的函数各成一条功能线。新写了业务入口，analyze_project 后用 "
+    "list_flows 确认它在；不在时（analyze_project 的结果里会列出它），在它的 def"
+    "（有装饰器时是第一个装饰器）上面加一行注释 `# pystepmap: 入口 <中文标题>` 再分析，一定成线，不用装任何包。"
     "不在功能线上的函数也能看流程：get_flow 只给 function。"
 )
 _OWN_REQUIREMENTS = (
@@ -65,8 +71,8 @@ _OPENSPEC_REQUIREMENTS = (
     "这个项目用 OpenSpec 管需求：需求、变更和任务照 OpenSpec 的流程走，不要用 save_requirement。涉及流程变化时，把改完之后"
     "的流程写成 OpenSpec 变更的 design.md 里的一个 ```flow 代码块（块里第一行 `功能线：<功能线的标题>`，写法见 "
     "save_requirement 的说明）；写好后用 get_requirement（编号就是变更名）取这份设计的流程图地址，给用户看图确认；"
-    "实现并 analyze_project 之后再用 get_requirement 把设计和实现的差异告诉用户。改了带标记的流程代码，哪怕走向不变、"
-    "只改了某个步骤的内容或标题，也把受影响的每条功能线整条重画一块；删掉一条功能线时写一个只有两行的 flow 块"
+    "实现并 analyze_project 之后再用 get_requirement 把设计和实现的差异告诉用户。改了带标记的流程代码时，走向或节点"
+    "标题变了的功能线各整条重画一块，只改了步骤内部的代码的不用画；删掉一条功能线时写一个只有两行的 flow 块"
     "（`功能线：<标题>` 和 `删除`）。"
 )
 INSTRUCTIONS = _BASE + _OWN_REQUIREMENTS  # 不知道当前目录是什么项目时的说明
@@ -82,13 +88,33 @@ def _project_root(cwd: Path | None) -> Path | None:
     return None
 
 
-def instructions_for(cwd: Path | None) -> str:
+def instructions_for(cwd: Path | None, store: Store | None = None, command: str | None = None) -> str:
     """给 AI 的服务说明。需求那一段看当前目录所在的项目：用 OpenSpec（有 openspec/ 目录）的让需求走 OpenSpec、
-    设计的流程写在它的文件里；其余的用 pystepmap 自己的需求文件。两段不会同时出现——同一件事只有一个入口。"""
+    设计的流程写在它的文件里；其余的用 pystepmap 自己的需求文件。两段不会同时出现——同一件事只有一个入口。当前目录
+    属于 store 里已添加的项目时，末尾再加一句：跑测试时在命令前加 `<command> test --`（command 是这个进程自己那份
+    pystepmap，见 pystepmap_command）；不属于时不加（没加进平台的项目不提测试）。"""
     root = _project_root(cwd)
-    if root is not None and (root / "openspec").is_dir():
-        return _BASE + _OPENSPEC_REQUIREMENTS
-    return INSTRUCTIONS
+    text = _BASE + _OPENSPEC_REQUIREMENTS if root is not None and (root / "openspec").is_dir() else INSTRUCTIONS
+    if store is None or command is None or cwd is None:
+        return text
+    from .shared import containing_project
+    from .store import StoreError
+
+    try:
+        inside = containing_project(store.list_projects(), cwd.resolve()) is not None
+    except (StoreError, OSError):
+        inside = False
+    if not inside:
+        return text
+    return text + (f"在这个项目里跑测试时，在命令前加 `{command} test --`（例如 `{command} test -- uv run pytest tests/x.py "
+                   f"-q`）：输出和退出码不变，平台会记下测试走过的路径，最后几行说哪些功能线还缺测试。")
+
+
+def pystepmap_command() -> str:
+    """这个进程自己那份 pystepmap 的绝对路径（和 Python 解释器在同一个目录；从源码仓库用 uv run --project 启动时，
+    pystepmap 不在别的项目的 PATH 里），含空格等时按 shell 的写法加引号；找不到时 "pystepmap"。"""
+    exe = Path(sys.executable).with_name("pystepmap")
+    return shlex.quote(str(exe)) if exe.exists() else "pystepmap"
 
 
 def _cwd() -> Path | None:
@@ -192,7 +218,7 @@ def run(home: Path | None = None) -> int:
 
     from .mcp_tools import Tools
 
-    server = build_server(Tools(store, _cwd()), instructions_for(_cwd()))
+    server = build_server(Tools(store, _cwd()), instructions_for(_cwd(), store, pystepmap_command()))
 
     async def serve() -> None:
         # stdio_server 先认领描述符 1（要求这时 sys.stdout 还是它），之后 Python 层面的 print 也改去标准错误：

@@ -27,7 +27,16 @@ import {
   runNodeClasses,
   runResultText,
   runScopeView,
+  runScopeTip,
   runningText,
+  estimateRemaining,
+  percentText,
+  referenceSeconds,
+  remainingText,
+  testMark,
+  runningRemaining,
+  remainingTip,
+  type LaunchScope,
   staleRunNote,
   testName,
   testsForLine,
@@ -267,9 +276,11 @@ describe('运行的说明文字', () => {
       coverage: null,
       mismatch_list: [],
       note: '',
+      via: '',
       ...summary,
     },
     scope: null,
+    kind: 'full',
     ...over,
   })
 
@@ -626,10 +637,11 @@ describe('运行的范围：全量 / 只跑一条线的测试', () => {
     status: 'ok',
     exit_code: 0,
     paths_size: 1,
-    summary: { tests: 1, passed: 1, failed: 0, skipped: 0, errors: 0, seconds: 1, verify: null, coverage: null, mismatch_list: [], note: '' },
+    summary: { tests: 1, passed: 1, failed: 0, skipped: 0, errors: 0, seconds: 1, verify: null, coverage: null, mismatch_list: [], note: '', via: '' },
     scope: null,
+    kind: 'full',
   }
-  const scoped = (id: number, line: string, title = '转账'): RunInfo => ({ ...base, id, scope: { line, line_title: title, tests: 6, base_run: 1 } })
+  const scoped = (id: number, line: string, title = '转账'): RunInfo => ({ ...base, id, kind: 'line', scope: { line, line_title: title, tests: 6, base_run: 1 } })
 
   it('列表上的标签：全量；这条线的、别的线的写「标题」（界面上改过的标题优先，没有标题时写 sid）', () => {
     expect(runScopeView(base, LINE)).toEqual({ kind: 'full', label: '全量', title: '' })
@@ -640,6 +652,81 @@ describe('运行的范围：全量 / 只跑一条线的测试', () => {
       title: '发通知（改过）',
     })
     expect(runScopeView(scoped(4, 'line:x', ''), LINE).label).toBe('「line:x」')
+  })
+
+  it('命令行的运行：部分运行标"命令行"、对哪条线都算（可能走过任何一条）；全量的标"命令行（全量）"', () => {
+    const cli: RunInfo = { ...base, id: 5, kind: 'cli' }
+    expect(runScopeView(cli, LINE)).toEqual({ kind: 'cli', label: '命令行', title: '' })
+    expect(runFitsLine(cli, LINE)).toBe(true)
+    const cliFull: RunInfo = { ...base, id: 6, summary: { ...base.summary, via: 'cli' } }
+    expect(runScopeView(cliFull, LINE)).toEqual({ kind: 'full', label: '命令行（全量）', title: '' })
+    expect(runScopeTip(cli)).toBe('在终端里用 pystepmap test 跑的，只跑了一部分测试')
+    expect(runScopeTip(cliFull)).toBe('在终端里用 pystepmap test 跑的全部测试')
+    expect(runScopeTip(base)).toBe('全部测试')
+    expect(runScopeTip(scoped(2, LINE))).toBe('只跑了这条线的 6 个测试')
+  })
+
+  it('剩余时间：上次同类运行的用时（平台上跑完的）', () => {
+    const full = (id: number, seconds: number, status = 'ok', via = ''): RunInfo => ({ ...base, id, status, summary: { ...base.summary, seconds, via } })
+    const lineRun: RunInfo = { ...scoped(9, LINE), summary: { ...base.summary, seconds: 5 } }
+    const runs = [lineRun, full(8, 30, 'error'), full(7, 300, 'ok', 'cli'), full(6, 200, 'tests_failed'), full(5, 100)]
+    expect(referenceSeconds(runs, { line: null, title: '', tests: 0 })).toBe(200)
+    expect(referenceSeconds(runs, { line: LINE, title: '转账', tests: 6 })).toBe(5)
+    expect(referenceSeconds(runs, { line: 'line:other', title: '', tests: 1 })).toBeNull()
+    expect(referenceSeconds(runs, null)).toBeNull()
+    expect(referenceSeconds([{ ...base, id: 3, kind: 'cli' }], { line: null, title: '', tests: 0 })).toBeNull()
+  })
+
+  it('剩余时间：一开始按上次的用时，随进度换成按这次的速度；没有上次时跑了一些才估', () => {
+    expect(estimateRemaining({ done: 0, collected: 100 }, 5, 300)).toBe(295)
+    expect(estimateRemaining({ done: 50, collected: 100 }, 100, 300)).toBeCloseTo(0.5 * Math.max(150, 200) + 0.5 * 100)
+    expect(estimateRemaining({ done: 2, collected: 100 }, 10, null)).toBeNull()
+    expect(estimateRemaining({ done: 10, collected: 100 }, 10, null)).toBeCloseTo(90)
+    expect(estimateRemaining({ done: 10, collected: null }, 10, 300)).toBeNull()
+    expect(estimateRemaining({ done: 10, collected: 100 }, null, 300)).toBeNull()
+    expect(estimateRemaining({ done: 0, collected: 100 }, 400, 300)).toBe(0)  // 比上次已经慢了：不说负数
+    expect(remainingText(5)).toBe('快好了')
+    expect(remainingText(44)).toBe('约还要 40 秒')
+    expect(remainingText(185)).toBe('约还要 3 分')
+    expect(remainingText(null)).toBe('')
+    expect(percentText({ done: 37, collected: 100 })).toBe('37%')
+    expect(percentText({ done: 3, collected: null })).toBe('')
+  })
+
+  it('正在跑的运行还要多久：测试命令阶段，t = 上次查到的 testing_seconds 加之后走过的；别的阶段、不知道时不估', () => {
+    const prog: LiveProgress = { collected: 100, done: 50, passed: 50, failed: 0, skipped: 0, errors: 0, running: [], running_more: 0, recent: [], lines: {}, nodes: null }
+    const r = { started_at: '', seconds: 130, phase: 'testing', progress: prog, testing_seconds: 90 }
+    expect(runningRemaining(r, 10, 300)).toBeCloseTo(estimateRemaining(prog, 100, 300)!)
+    expect(runningRemaining({ ...r, phase: 'preparing' }, 10, 300)).toBeNull()
+    expect(runningRemaining({ ...r, testing_seconds: null }, 10, 300)).toBeNull()
+    expect(runningRemaining({ ...r, progress: null }, 10, 300)).toBeNull()
+    expect(runningRemaining(null, 10, 300)).toBeNull()
+  })
+
+  it('顶栏的提示：已跑完几个、已用多久、还要多久按什么估的', () => {
+    const all: LaunchScope = { line: null, title: '', tests: 0 }
+    const one: LaunchScope = { line: LINE, title: '转账', tests: 6 }
+    expect(remainingTip({ done: 37, collected: 100 }, '1 分 5 秒', '约还要 3 分', 300, all)).toBe(
+      '已跑完 37 / 100 个，已用 1 分 5 秒；约还要 3 分（按上次全量的用时 5 分 0 秒和这次的速度估算）',
+    )
+    expect(remainingTip({ done: 3, collected: 6 }, '4 秒', '快好了', 8, one)).toBe('已跑完 3 / 6 个，已用 4 秒；快好了（按上次这条线的用时 8 秒和这次的速度估算）')
+    expect(remainingTip({ done: 37, collected: 100 }, '1 分 5 秒', '约还要 2 分', null, all)).toBe('已跑完 37 / 100 个，已用 1 分 5 秒；约还要 2 分（按这次的速度估算）')
+    expect(remainingTip({ done: 2, collected: null }, '9 秒', '', null, all)).toBe('已跑完 2 个，已用 9 秒')
+  })
+
+  it('侧栏的测试标记：没有测试走过、改过之后没再跑过；有测试走过、没有数据时不标', () => {
+    expect(testMark({ state: 'none', last_run: null, missed: 0 }, '全量 #3（12-10 14:03）')).toEqual({ kind: 'none', title: '没有测试走过（按全量 #3（12-10 14:03））' })
+    expect(testMark({ state: 'stale', last_run: 7, missed: 1 }, '全量 #3')).toEqual({ kind: 'stale', title: '改过之后没再跑过测试（最近一次走过它的是运行 #7）' })
+    expect(testMark({ state: 'ok', last_run: 7, missed: 1 }, '全量 #3')).toBeNull()
+    expect(testMark(undefined, '全量 #3')).toBeNull()
+    expect(testMark({ state: 'none', last_run: null, missed: 0 }, null)).toEqual({ kind: 'none', title: '没有测试走过（还没有测试运行的记录）' })
+  })
+
+  it('终端里只跑了一部分的运行不当默认（不一定走过这条线）：有全量的、只跑这条线的就选它们；只有它时才选它', () => {
+    const cli: RunInfo = { ...base, id: 10, kind: 'cli' }
+    expect(defaultRunFor([cli, scoped(9, 'line:other'), { ...base, id: 7 }], LINE)).toBe(7)
+    expect(defaultRunFor([cli, scoped(8, LINE), { ...base, id: 7 }], LINE)).toBe(8)
+    expect(defaultRunFor([cli, scoped(9, 'line:other')], LINE)).toBe(10)
   })
 
   it('这条线默认选的运行：最新的全量运行或只跑了这条线的；只跑了别的线的不选（不能当作这条线没有覆盖）', () => {

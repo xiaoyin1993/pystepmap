@@ -288,6 +288,8 @@ export interface RunSummary {
   mismatch_list: RunMismatch[]
   /** 中文说明（退出码是什么意思、运行期间代码改过、服务关闭时取消了……），没有时为空串；有就显示 */
   note: string
+  /** 'cli'：终端里的 pystepmap test 跑的；平台上跑的、旧版后端为空串 */
+  via: string
 }
 
 /**
@@ -316,6 +318,11 @@ export interface RunInfo {
   paths_size: number | null
   summary: RunSummary
   scope: RunScope | null
+  /**
+   * 全量（full）、只跑一条线（line）、终端里 pystepmap test 只跑了一部分测试（cli：scope 仍为 null，它可能走过任何
+   * 一条线）。终端里整套跑完的那次是 full，summary.via 为 'cli'
+   */
+  kind: 'full' | 'line' | 'cli'
 }
 
 /**
@@ -343,6 +350,8 @@ export interface RunningInfo {
    * 别处（MCP、另一个标签页、刷新页面之前）开始的运行靠它知道跑的是哪种
    */
   scope?: { line: string; line_title: string; tests: number } | null
+  /** 测试命令已经跑了几秒（phase 变成 testing 起算，估剩余时间用）；旧版后端、别的阶段为 null */
+  testing_seconds: number | null
 }
 
 /** 运行中跑完的一个测试（参数化的每个用例一条） */
@@ -480,6 +489,28 @@ export interface UncoveredResult {
   outcomes: UncoveredJson[]
   /** 最新一次分析不是这次运行用的那次 */
   stale: boolean
+  /** 部分运行：这次没走到、但合起来看别的测试走到了的结局个数（outcomes 里不列）；全量运行、旧版后端为 0 */
+  elsewhere: number
+}
+
+/** 一条功能线合起来看的测试情况：没有测试走过 / 改过之后没再跑过测试 / 有测试走过 */
+export interface LineTestState {
+  state: 'none' | 'stale' | 'ok'
+  /** 最近一次走过它的运行 */
+  last_run: number | null
+  /** 合起来看确定没走到的结局个数 */
+  missed: number
+}
+
+/**
+ * GET /test-state：合起来看（最近一次全量运行加之后的部分运行）每条功能线的测试情况。basis 说按哪些运行合的
+ * （"全量 #22（12-08 14:03）+ 之后 7 次部分运行"）；一次有路径的运行都没有时 null，这时每条线都是 none
+ */
+export interface TestState {
+  basis: string | null
+  base_run: number | null
+  partial_runs: number
+  lines: Record<string, LineTestState>
 }
 
 export interface ProjectInfo {
@@ -495,6 +526,8 @@ export interface ProjectInfo {
   analysis: AnalysisInfo | null
   /** 允许 AI 经 MCP 运行单条功能线的测试；旧版后端没有这一项时 null（界面不显示这个开关） */
   mcp_tests: boolean | null
+  /** 拿着项目锁的是谁：'cli_tests' 是终端里的 pystepmap test 正在跑这个项目的测试；没有、旧版后端为 null */
+  busy_with: string | null
 }
 
 /** 一条功能线的手工标题和分组；没改的项不出现 */
@@ -691,8 +724,8 @@ export interface RequirementsResult {
   requirements: Requirement[]
   /** 设计流程的图（和分析结果同一个格式；读不懂的需求不在里面）；读不了时为 null */
   graph: ProjectGraph | null
-  /** 算测试覆盖用的那次运行；没有时为 null */
-  run: number | null
+  /** 算测试覆盖用的是哪些运行（合起来看的说明，如"全量 #22（12-08 14:03）+ 之后 7 次部分运行"）；没有时为 null */
+  basis: string | null
 }
 
 export interface NewProject {
@@ -762,6 +795,7 @@ export function parseProjectInfo(v: unknown): ProjectInfo {
     analyzing: p.analyzing === true,
     analysis: p.analysis === null || p.analysis === undefined ? null : parseAnalysis(p.analysis),
     mcp_tests: typeof p.mcp_tests === 'boolean' ? p.mcp_tests : null,
+    busy_with: typeof p.busy_with === 'string' && p.busy_with ? p.busy_with : null,
   }
 }
 
@@ -956,11 +990,13 @@ function parseRunSummary(v: unknown): RunSummary {
       return { kind: str(m.kind), function: str(m.function), from_line: num(m.from_line), to_line: num(m.to_line), detail: str(m.detail), count: count(m.count) }
     }),
     note: str(s.note),
+    via: str(s.via),
   }
 }
 
 function parseRun(v: unknown): RunInfo {
   const r = obj(v)
+  const scope = parseScope(r.scope)
   return {
     id: num(r.id),
     analysis_id: num(r.analysis_id),
@@ -971,7 +1007,8 @@ function parseRun(v: unknown): RunInfo {
     exit_code: numOrNull(r.exit_code),
     paths_size: numOrNull(r.paths_size),
     summary: parseRunSummary(r.summary),
-    scope: parseScope(r.scope),
+    scope,
+    kind: scope !== null ? 'line' : isObject(r.scope) && r.scope.kind === 'cli' ? 'cli' : 'full',
   }
 }
 
@@ -1019,7 +1056,14 @@ function parseRuns(v: unknown): RunsResult {
   const sc = isObject(r) ? r.scope : undefined
   const scope = isObject(sc) ? { line: str(sc.line), line_title: str(sc.line_title), tests: count(sc.tests) } : sc === null ? null : undefined
   const running = isObject(r)
-    ? { started_at: str(r.started_at), seconds: count(r.seconds), phase: str(r.phase), progress: parseProgress(r.progress), ...(scope === undefined ? {} : { scope }) }
+    ? {
+        started_at: str(r.started_at),
+        seconds: count(r.seconds),
+        phase: str(r.phase),
+        progress: parseProgress(r.progress),
+        testing_seconds: typeof r.testing_seconds === 'number' && Number.isFinite(r.testing_seconds) && r.testing_seconds >= 0 ? r.testing_seconds : null,
+        ...(scope === undefined ? {} : { scope }),
+      }
     : null
   const f = d.last_failure
   const lastFailure = isObject(f) ? { title: str(f.title), reason: str(f.reason), code: str(f.code), at: str(f.at) } : null
@@ -1085,7 +1129,24 @@ function parseUncovered(v: unknown): UncoveredResult {
       }
     }),
     stale: d.stale === true,
+    elsewhere: count(d.elsewhere),
   }
+}
+
+const LINE_STATES = ['none', 'stale', 'ok'] as const
+
+function parseTestState(v: unknown): TestState {
+  const d = obj(v)
+  const lines: Record<string, LineTestState> = {}
+  for (const [sid, x] of Object.entries(obj(d.lines))) {
+    const l = obj(x)
+    lines[sid] = {
+      state: LINE_STATES.includes(l.state as never) ? (l.state as LineTestState['state']) : 'ok',
+      last_run: numOrNull(l.last_run),
+      missed: count(l.missed),
+    }
+  }
+  return { basis: typeof d.basis === 'string' && d.basis ? d.basis : null, base_run: numOrNull(d.base_run), partial_runs: count(d.partial_runs), lines }
 }
 
 function parseTestCommand(v: unknown): TestCommand {
@@ -1194,7 +1255,7 @@ export function parseRequirements(v: unknown): RequirementsResult {
       graph = null
     }
   }
-  return { requirements: d.requirements.map(parseRequirement), graph, run: numOrNull(d.run) }
+  return { requirements: d.requirements.map(parseRequirement), graph, basis: typeof d.basis === 'string' ? d.basis : null }
 }
 
 const NOT_A_GRAPH = '后端返回的不是 pystepmap 的分析结果（JSON 里没有图的格式版本、函数和功能线）：点"重试"再读一次；还不行就重启 pystepmap serve'
@@ -1520,6 +1581,11 @@ export function createApi(fetchFn: FetchFn = (input, init) => globalThis.fetch(i
     },
 
     /** 没有测试走到的结局（按最新一次分析的图）；line 是功能线 sid，不给时是全部功能线 */
+    /** 合起来看的每条功能线的测试情况（侧栏的标记）；旧版后端 404"没有这个接口"（isMissingEndpoint） */
+    async getTestState(id: string): Promise<TestState> {
+      return parseTestState(await json(`${project(id)}/test-state`))
+    },
+
     async getUncovered(id: string, runId: number, line: string | null = null): Promise<UncoveredResult> {
       const q = line ? `?line=${enc(line)}` : ''
       return parseUncovered(await json(`${project(id)}/runs/${runId}/uncovered${q}`))

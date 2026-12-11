@@ -19,6 +19,7 @@ ASSETS = {  # 相对仓库根目录的位置 → kit_assets/ 里的文件名
     ".claude/skills/flow-style/dbos.md": "dbos.md",
     ".claude/skills/flow-style/requirements.md": "requirements.md",
     ".claude/skills/flow-style/routes.md": "routes.md",
+    ".claude/skills/flow-style/examples.md": "examples.md",
     "examples/transfer/transfer_workflow.py": "transfer_workflow.py",
     "kit/hooks/check_edited_file.py": "check_edited_file.py",
     "kit/hooks/pre-commit": "pre-commit",

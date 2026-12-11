@@ -1,6 +1,7 @@
 """流程（flows.py）、平台接口（api.py）、MCP（mcp_tools.py）共用的小东西：
 
-- identity：目录的 (设备, inode)；
+- identity：目录的 (设备, inode)；containing_project：一个目录在哪个已添加的项目里（MCP 不给 project 时、命令行的
+  pystepmap test 用）；
 - 判断过期要用的、一次分析里不会变的东西（Facts：图里的 file_hashes、file_lines、那次分析用的配置），以及按分析 id
   缓存它们的 FactsCache。file_hashes 只在图里：从 10 MB 的图里解析一次要零点几秒，所以按分析 id 缓存；file_lines、
   配置从 analysis_extra 取，不用解析图。这些对同一个分析 id 永远不变（id 不重用），别的进程写库也不会让缓存过时。
@@ -33,6 +34,7 @@ from pystepmap.runpath import (
     uncovered_outcomes,
 )
 
+from .sources import root_problem
 from .store import Store
 
 
@@ -44,6 +46,22 @@ def identity(path: str | Path) -> tuple[int, int] | None:
     except (OSError, ValueError):
         return None
     return st.st_dev, st.st_ino
+
+
+def containing_project(projects: list[dict], path: Path) -> dict | None:
+    """path（解析过的绝对路径）所在的项目：就是项目根目录或在它里面。先按路径字符串比；比不上时按 inode 比（大小写
+    不敏感的文件系统上写法不同的同一个目录），这时根目录已经不是添加时那个真实目录的项目不参与（顺着换上的链接比会
+    误判，见 flows._overlap_with）。项目之间不会嵌套，最多一个。"""
+    text = str(path)
+    for p in projects:
+        root = p["root"]
+        if text == root or text.startswith(root.rstrip(os.sep) + os.sep):
+            return p
+    ids = {i for i in (identity(path), *(identity(x) for x in path.parents)) if i is not None}
+    for p in projects:
+        if root_problem(p["root"]) is None and identity(p["root"]) in ids:
+            return p
+    return None
 
 
 @dataclass(frozen=True)
@@ -180,19 +198,3 @@ def line_entries(graph: ProjectGraph, line: object) -> frozenset[str]:
             out.add(task.function)
         stack += task.children
     return frozenset(out)
-
-
-def tests_on_line(store: Store, project_id: str, run_id: int, graph: ProjectGraph, line_sid: str) -> list[str] | None:
-    """这次运行里走过这条功能线的测试（测试 id，按字母排序；测试之外的执行不算）：执行过这条线的入口函数（line_entries）
-    的。线按 graph，运行的函数按 core 的规则放到 graph 上（place_run_functions）——和接口 GET …/runs/{id}?line= 的
-    on_line 不为 0 是同一个标准。graph 里没有这条线时抛 LookupError；这次运行没有函数索引、没有路径时 None。"""
-    line = next((ln for ln in graph.lines if (ln.sid or ln.id) == line_sid), None)
-    if line is None:
-        raise LookupError(line_sid)
-    index = store.run_function_index(project_id, run_id)
-    meta = None if index is None else store.run_paths_meta(project_id, run_id)
-    if index is None or meta is None:
-        return None
-    entries = line_entries(graph, line)
-    placed = place_run_functions(graph, run_paths_from_json({**meta, "tests": []}), index["functions"])
-    return sorted(test for test, used in index["tests"].items() if test and any(placed[i] in entries for i in used))

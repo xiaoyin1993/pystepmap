@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from conftest import run_traced
-from pystepmap.progress import RECENT, TraceProgress
+from pystepmap.progress import RECENT, TraceProgress, read_selection, read_unsupported
 
 T = "tests/test_x.py::"
 
@@ -226,3 +226,16 @@ def test_a_real_run_read_while_it_grows(tmp_path):
             f.write(full[cut:cut + 37])
         tp.poll()
     assert tp.poll() == whole
+
+
+def test_read_selection_merges_lines_and_read_unsupported(tmp_path):
+    """几行 selection（xdist 等）合起来：缩小范围的原因取并集，跑完要每一行都跑完；没有这种行时 None。"""
+    path = tmp_path / "t.jsonl"
+    append(path, {"v": 1, "format": "pystepmap-trace"}, {"selection": {"narrowed": ["-k"], "complete": True}},
+           execution("m.py:f", "t.py::t", [1]), {"selection": {"narrowed": [], "complete": False}})
+    assert read_selection(path) == {"narrowed": ["-k"], "complete": False}
+    assert read_unsupported(path) is None
+    other = tmp_path / "o.jsonl"
+    append(other, {"v": 1, "format": "pystepmap-trace"}, {"unsupported": "python 3.11"})
+    assert read_selection(other) is None and read_unsupported(other) == "python 3.11"
+    assert read_selection(tmp_path / "missing.jsonl") is None and read_unsupported(tmp_path / "missing.jsonl") is None

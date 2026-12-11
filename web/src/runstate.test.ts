@@ -74,6 +74,7 @@ const summary = (passed: number, failed: number) => ({
   coverage: null,
   mismatch_list: [],
   note: '',
+  via: '',
 })
 
 interface FakeRun {
@@ -92,6 +93,8 @@ interface FakeProject {
   running: { phase: string; polls: number; cancel: boolean; progress?: (liveLine: string | null) => unknown; scope?: RunScope } | null
   /** 下一次运行跑完时存下的 */
   next: FakeRun | null
+  /** GET /test-state 回的（合起来看每条线的测试情况）；没有时 404（旧版后端没有这个接口） */
+  testState?: unknown
 }
 
 /** 只跑这条线的话跑哪些测试（同后端的 pick_line_tests：名单取自最近一次全量运行） */
@@ -118,6 +121,7 @@ function fakeRun(analysis: number, tests: TestRunJson[], walks: Record<string, s
       paths_size: 100,
       summary: summary(tests.filter((t) => t.outcome === 'passed').length, tests.filter((t) => t.outcome === 'failed').length),
       scope: null,
+      kind: 'full',
     },
     tests: tests.map((t) => ({ test: t.test, outcome: t.outcome, walks: walks[t.test] ?? [] })),
     paths: paths(tests),
@@ -150,6 +154,7 @@ function fakeBackend() {
         analyzing: false,
         analysis: { id: analysis, created_at: '2026-11-16T04:00:00+00:00', engine_version: '0.1.0', graph_size: GRAPH.length, summary: {} as never, base_id: null, has_diff: false },
         mcp_tests: false,
+        busy_with: null,
       },
       command: 'pytest',
       confirmed: true,
@@ -172,6 +177,7 @@ function fakeBackend() {
     const what = parts[3] ?? ''
     if (what === 'graph') return new Response(GRAPH, { headers: { 'Content-Type': 'application/json', 'X-Pystepmap-Analysis': String(p.info.analysis!.id) } })
     if (what === 'overrides') return json({})
+    if (what === 'test-state') return p.testState === undefined ? missing(method, u.pathname) : json(p.testState)
     if (what === 'test-command' || what === 'runs') {
       if (old) return missing(method, u.pathname)
     }
@@ -209,6 +215,7 @@ function fakeBackend() {
         scope = { line: body.line, line_title: '转账', tests: picked.tests.length, base_run: picked.base_run }
       }
       if (p.running) return json({ error: '正在运行测试', code: 'busy' }, 409)
+      if (p.info.busy_with === 'cli_tests') return json({ error: '命令行正在跑这个项目的测试（pystepmap test），等它跑完再运行', code: 'busy' }, 409)
       p.running = { phase: 'analyzing', polls: 2, cancel: false, scope }
       return json({ run: 'started' }, 202)
     }
@@ -367,6 +374,72 @@ describe('旧版后端', () => {
     be.setOld(false)
     R.onRunPageVisible()
     await until(() => R.runSupport.value === 'ok', '新版后端')
+  })
+})
+
+describe('侧栏的测试标记（合起来看）', () => {
+  const stateOf = (state: string, lastRun: number | null) => ({
+    basis: '全量 #1（11-17 12:17）',
+    base_run: 1,
+    partial_runs: 0,
+    lines: { [LINE]: { state, last_run: lastRun, missed: 0 } },
+  })
+  const asks = () => be.log.filter((l) => l === 'GET /api/projects/pa/test-state').length
+
+  it('打开项目时读一次；跑完一次测试（运行列表里最新的那次变了）再读；换项目时换成那个项目的', async () => {
+    be.projects.get('pa')!.testState = stateOf('none', null)
+    await S.init()
+    await until(() => R.testState.value?.project === 'pa', '读到 pa 的')
+    expect(R.testState.value?.state.lines[LINE]).toEqual({ state: 'none', last_run: null, missed: 0 })
+    expect(R.testState.value?.state.basis).toBe('全量 #1（11-17 12:17）')
+    await openRunTab('pa')
+    be.projects.get('pa')!.testState = stateOf('ok', 1)
+    await R.startRun()
+    await until(() => R.running.value === null && R.runs.value.length === 1, '跑完')
+    await until(() => R.testState.value?.state.lines[LINE].state === 'ok', '跑完后再读')
+    const n = asks()
+    await sleep(40)
+    expect(asks()).toBe(n)
+    be.projects.get('pb')!.testState = stateOf('stale', 7)
+    await S.selectProject('pb')
+    await until(() => R.testState.value?.project === 'pb', '换成 pb 的')
+  })
+
+  it('终端里 pystepmap test 跑完（项目不再 busy_with）：马上查一次运行列表，新的那次出现、测试标记重读', async () => {
+    const pa = be.projects.get('pa')!
+    pa.info = { ...pa.info, busy_with: 'cli_tests' }
+    pa.testState = stateOf('none', null)
+    await S.init()
+    S.tab.value = 'design'
+    await until(() => R.testState.value?.project === 'pa', '读到 pa 的')
+    const cli = fakeRun(1, [okTest], {}, 'ok')
+    cli.info = { ...cli.info, kind: 'cli', summary: { ...cli.info.summary, via: 'cli' } }
+    pa.runs.unshift(cli)
+    pa.testState = stateOf('ok', cli.info.id)
+    pa.info = { ...pa.info, busy_with: null }
+    await until(() => R.runs.value[0]?.id === cli.info.id, '新的那次出现')
+    await until(() => R.testState.value?.state.lines[LINE].state === 'ok', '测试标记重读')
+  })
+
+  it('页面打开之后终端里才开始跑：点运行得到"正在忙"，说命令行在跑；马上重取项目列表（知道了 busy_with），跑完后又能点', async () => {
+    await S.init()
+    await openRunTab('pa')
+    const pa = be.projects.get('pa')!
+    pa.info = { ...pa.info, busy_with: 'cli_tests' }
+    await R.startRun()
+    expect(S.notices.value.at(-1)?.text).toContain('命令行正在跑这个项目的测试')
+    await until(() => S.currentProject.value?.busy_with === 'cli_tests', '重取了项目列表')
+    pa.info = { ...pa.info, busy_with: null }
+    await until(() => S.currentProject.value?.busy_with === null, '跑完了（一直在刷新列表）')
+  })
+
+  it('旧版后端没有这个接口：不显示（null），也不报错', async () => {
+    await S.init()
+    await openRunTab('pa')
+    await until(() => asks() >= 1, '问过一次')
+    await sleep(20)
+    expect(R.testState.value).toBeNull()
+    expect(S.notices.value).toEqual([])
   })
 })
 

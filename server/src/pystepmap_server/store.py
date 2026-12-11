@@ -22,7 +22,8 @@
   留最近 KEEP_REVIEWS 条。删项目时一起删。结构版本 6 加 graph_size、graph_gz：head 那次分析的图（压缩好的原样，
   放在最后一列），在画布上回看这条记录用。
 - line_overrides：手工改的功能线标题和分组，按功能线的 sid 存；title / group_name 为空表示这一项不改。删项目时一起删。
-- runs（结构版本 3）：在平台上运行测试的结果，全量的、只跑一条功能线的各留最近几次（KEEP_RUNS，见 prune_runs）。
+- runs（结构版本 3）：测试运行的结果（平台上点的、命令行 pystepmap test 跑的），全量的、只跑一条功能线的各留最近几次，
+  命令行的部分运行留最近一次全量之后的最多 50 次（KEEP_RUNS、KEEP_CLI_RUNS，见 prune_runs）。
   删项目时一起删。结构版本 4 加 scope_json（这次运行的范围，NULL = 全部测试），projects 加 mcp_tests（允许 MCP 请平台
   运行单条功能线的测试，0 / 1）。
     analysis_id   这次运行用的那次分析（不是外键：那次分析以后被清理掉，这一行照样在）
@@ -1079,13 +1080,40 @@ class Store:
             return None
         return json.loads(gzip.decompress(row["functions_gz"]))
 
-    def prune_runs(self, project_id: str, keep: int) -> int:
+    def prune_runs(self, project_id: str, keep: int, keep_cli: int | None = None) -> int:
         """全量的运行、只跑一条功能线的运行各留项目最近的 keep 次（分开数：单条线的运行跑得勤，不该把全量的挤掉——
-        没走到的结局、单条线要跑哪些测试都靠全量的那次），返回删掉了几次。"""
+        没走到的结局、单条线要跑哪些测试都靠全量的那次）；命令行的部分运行（scope 的 kind 是 cli）：最近一次有路径的
+        全量运行之后的留最近 keep_cli 次（合起来看要用它们；None 时同 keep），之前的留最近 keep 次。最近一次有路径的
+        全量运行（合起来看的底）不管多少次没有路径的全量（取消、没收到记录）排在它后面都不删：它占一个名额，顶掉
+        名额里最旧的那次。返回删掉了几次。"""
+        keep_cli = keep if keep_cli is None else keep_cli
         with self._write() as con:
-            cur = con.execute(
-                "DELETE FROM runs WHERE project_id = ? AND id NOT IN "
-                "(SELECT id FROM runs WHERE project_id = ? AND scope_json IS NULL ORDER BY id DESC LIMIT ?) AND id NOT IN "
-                "(SELECT id FROM runs WHERE project_id = ? AND scope_json IS NOT NULL ORDER BY id DESC LIMIT ?)",
-                (project_id, project_id, keep, project_id, keep))
-            return cur.rowcount
+            rows = con.execute("SELECT id, scope_json, paths_size FROM runs WHERE project_id = ? ORDER BY id DESC",
+                               (project_id,)).fetchall()
+            anchor = next((r["id"] for r in rows if r["scope_json"] is None and r["paths_size"] is not None), None)
+            groups: dict[str, list[int]] = {}
+            for r in rows:
+                scope = None if r["scope_json"] is None else json.loads(r["scope_json"])
+                if scope is None:
+                    group = "full"
+                elif isinstance(scope, dict) and scope.get("kind") == "cli":
+                    group = "cli_after" if anchor is None or r["id"] > anchor else "cli_before"
+                else:
+                    group = "line"
+                groups.setdefault(group, []).append(r["id"])
+            limits = {"full": keep, "line": keep, "cli_after": keep_cli, "cli_before": keep}
+            drop: list[int] = []
+            for group, ids in groups.items():
+                kept = ids[:limits[group]]
+                if anchor in ids and anchor not in kept and kept:  # 底排在名额外：顶掉名额里最旧的那次
+                    kept = [*kept[:-1], anchor]
+                drop += [i for i in ids if i not in kept]
+            con.executemany("DELETE FROM runs WHERE id = ?", [(i,) for i in drop])
+            return len(drop)
+
+    def runs_with_paths_after(self, project_id: str, after_id: int | None) -> list[dict]:
+        """有运行路径、id 大于 after_id（None 时不限）的运行的信息（同 list_runs 的一项），新的在前。"""
+        with self._connect() as con:
+            rows = con.execute(f"SELECT {_RUN_META} FROM runs WHERE project_id = ? AND paths_size IS NOT NULL "
+                               "AND id > ? ORDER BY id DESC", (project_id, -1 if after_id is None else after_id)).fetchall()
+        return [_run_meta(r) for r in rows]

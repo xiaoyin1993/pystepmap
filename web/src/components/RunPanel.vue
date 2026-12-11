@@ -10,7 +10,7 @@
 // 状态和动作都在 runstate.ts，文字在 runview.ts。
 import { computed, ref, watch } from 'vue'
 import { NButton, NInput, NScrollbar, NSwitch } from 'naive-ui'
-import { useElapsed } from '../elapsed'
+import { useElapsed, useRemaining } from '../elapsed'
 import { whenText } from '../format'
 import {
   cancelling,
@@ -52,6 +52,7 @@ import {
   testQuery,
   retryUncovered,
   runningUnknown,
+  uncovered,
   uncoveredError,
   uncoveredLists,
   uncoveredReady,
@@ -65,6 +66,7 @@ import {
   liveRunningText,
   runFitsLine,
   runResultText,
+  runScopeTip,
   runScopeView,
   runningText,
   secondsText,
@@ -84,6 +86,8 @@ watch(selected, (s, old) => {
 
 // 正在跑：两次查询之间自己走秒
 const elapsed = useElapsed()
+/** 还要多久（只在测试命令阶段估得出来） */
+const remaining = useRemaining()
 /** 正在跑的是什么（全部测试 / 这条线的 N 个测试 / 别的线的；别处开始的只说阶段） */
 const runningWhat = computed(() => (running.value ? runningText(running.value.phase, runningScope.value, lineSid.value) : ''))
 
@@ -141,6 +145,8 @@ watch(selectedRun, () => (showMismatches.value = false))
 const showUncoveredList = ref(true)
 const uncoveredCount = computed(() => uncoveredLists.value.certain.length)
 const uncertainCount = computed(() => uncoveredLists.value.uncertain.length)
+/** 部分运行：这次没走到、但合起来看别的测试走到了的结局个数（列表里不列） */
+const elsewhereCount = computed(() => uncovered.value?.result.elsewhere ?? 0)
 
 const showOutput = ref(false)
 watch(projectId, () => {
@@ -229,11 +235,11 @@ watch(
             </template>
             <div v-if="running" class="rp-actions">
               <span v-if="runningUnknown" class="rp-running unknown">{{ runningWhat }}（{{ elapsed }} 时）——现在查不到状态，正在重试…</span>
-              <span v-else class="rp-running">{{ runningWhat }}… 已用 {{ elapsed }}</span>
+              <span v-else class="rp-running">{{ runningWhat }}… 已用 {{ elapsed }}{{ remaining ? ` · ${remaining}` : '' }}</span>
               <n-button size="small" secondary :loading="cancelling" :disabled="cancelling" @click="cancelRun">取消</n-button>
             </div>
             <p v-else-if="lastForLine" class="rp-last">
-              上次：{{ whenText(lastForLine.finished_at) }}，{{ lastForLine.scope ? '只跑这条线' : '全量' }}，{{ runResultText(lastForLine) }}
+              上次：{{ whenText(lastForLine.finished_at) }}，{{ lastForLine.scope ? '只跑这条线' : scopeOf(lastForLine).label }}，{{ runResultText(lastForLine) }}
             </p>
             <div class="rp-cmd">
               <span class="rp-cmd-label">测试命令</span>
@@ -295,7 +301,7 @@ watch(
                   <span
                     class="rp-scope"
                     :class="`k-${scopeOf(r).kind}`"
-                    :title="r.scope ? `只跑了这条线的 ${r.scope.tests} 个测试` : '全部测试'"
+                    :title="runScopeTip(r)"
                     >{{ scopeOf(r).label }}</span
                   >
                   <span class="rp-run-when">#{{ r.id }} · {{ whenText(r.finished_at) }}</span>
@@ -443,6 +449,7 @@ watch(
                     </li>
                   </ul>
                 </template>
+                <p v-if="elsewhereCount" class="rp-grey">另有 {{ elsewhereCount }} 个由别的测试走到</p>
               </template>
             </section>
           </template>
@@ -562,7 +569,7 @@ watch(
   flex: 1;
   color: var(--faint);
 }
-/* 运行的范围：全量（灰）/ 只跑了这条线（蓝）/ 只跑了别的线（灰，整行淡一点） */
+/* 运行的范围：全量、命令行（灰）/ 只跑了这条线（蓝）/ 只跑了别的线（灰，整行淡一点） */
 .rp-scope {
   flex: none;
   max-width: 9em;

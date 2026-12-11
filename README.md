@@ -100,6 +100,7 @@ claude mcp add --scope user pystepmap -- pystepmap mcp
 ```bash
 pystepmap analyze /path/to/project -o graph.json   # 输出图，摘要打印到终端
 pystepmap check /path/to/project                   # 编排约束检查
+pystepmap test -- uv run pytest -q                 # 跑测试，顺带把走过的路径记进平台（项目要先加进平台）
 ```
 
 ### 给代码打标记（可选）

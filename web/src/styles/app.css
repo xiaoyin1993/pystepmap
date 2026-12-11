@@ -404,6 +404,20 @@ code {
   background: var(--decision);
   cursor: help;
 }
+/* 测试情况（合起来看）：没有测试走过一个灰色空心小圈，改过之后没再跑过测试一个琥珀色空心小圈（和实心的"代码改过"小点区分开） */
+.li-test {
+  flex: none;
+  align-self: center;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid var(--faint);
+  cursor: help;
+}
+.li-test.t-stale {
+  border-color: var(--decision);
+}
 /* 运行中（测试命令在跑）：有函数执行过的功能线一个蓝色小点；最近一次刷新时变多了的，外面多一圈 */
 .li-live {
   flex: none;

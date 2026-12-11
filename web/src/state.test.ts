@@ -99,6 +99,7 @@ function fakeBackend() {
           has_diff: false,
         },
         mcp_tests: false,
+        busy_with: null,
       },
       graph,
       overrides: {},
@@ -800,6 +801,21 @@ describe('分析状态的自动刷新', () => {
     const n = be.log.filter((l) => l === 'GET /api/projects').length
     await new Promise((r) => setTimeout(r, 150))
     expect(be.log.filter((l) => l === 'GET /api/projects')).toHaveLength(n)
+  })
+
+  it('终端里 pystepmap test 正在跑这个项目的测试（busy_with）：也每隔一会儿刷新列表，跑完了（不忙了）就停', async () => {
+    const pa = be.projects.get('pa')!
+    pa.info = { ...pa.info, busy_with: 'cli_tests' }
+    S.analyzingPoll.ms = 10
+    await S.init()
+    await settled('pa')
+    const lists = () => be.log.filter((l) => l === 'GET /api/projects').length
+    await until(() => lists() >= 3, '自动刷新了几次')
+    pa.info = { ...pa.info, busy_with: null }
+    await until(() => S.currentProject.value?.busy_with === null, '看到跑完了')
+    const n = lists()
+    await new Promise((r) => setTimeout(r, 60))
+    expect(lists()).toBe(n)
   })
 
   it('连不上后端就停止刷新', async () => {

@@ -8,7 +8,7 @@ skill、检查器、钩子，以及装进别的项目的 `pystepmap kit install`
 
 | 层 | 文件 | 作用 |
 |---|---|---|
-| skill | `.claude/skills/flow-style/SKILL.md`（DBOS 部分在同目录的 `dbos.md`，接口函数当编排函数在 `routes.md`） | 告诉 AI 怎么写：五个标记、SM001–SM004 各自禁止和允许什么（每条配"违规写法 → 改法"）、检查器查不出来的写法、怎么拆步骤、改逻辑时先改编排函数、改完必须跑的检查。Claude Code 在本仓库里改带 pystepkit 标记的代码时使用它。 |
+| skill | `.claude/skills/flow-style/SKILL.md`（规则卡，正文不超过 6 KB；每条规则成对的"违规写法 → 改法"在同目录的 `examples.md`，DBOS 部分在 `dbos.md`，接口函数当编排函数在 `routes.md`） | 告诉 AI 怎么写：五个标记、SM001–SM004 各自禁止和允许什么、检查器查不出来的写法、怎么拆步骤、改逻辑时先改编排函数、改完必须跑的检查。Claude Code 在本仓库里改带 pystepkit 标记的代码时使用它。 |
 | 检查器 | `pystepmap check`，接进 `kit/hooks/pre-commit` | 判定是否违规，结果确定。提交时只要暂存区里有 `.py` 改动，就把整个暂存区导出到临时目录检查（判定的是暂存的内容，不是工作区），有违规或解析不了就拒绝提交。 |
 | 钩子 | `kit/hooks/check_edited_file.py`，在 `.claude/settings.json` 注册 | Claude Code 每次用 Edit / Write 改完文件后自动运行，只检查被编辑的那个文件，把违规退回给 AI。 |
 
@@ -57,7 +57,7 @@ pystepmap kit uninstall /路径/到/你的项目          # 照清单撤销
 
 | 写到哪里 | 是什么 |
 |---|---|
-| `.claude/skills/flow-style/` | skill：标记怎么用、四条约束、接到需求时的顺序（`requirements.md`）、接口函数当编排函数（`routes.md`）、示例、给 OpenSpec 用的规则片段 |
+| `.claude/skills/flow-style/` | skill：标记怎么用、四条约束、接到需求时的顺序（`requirements.md`）、接口函数当编排函数（`routes.md`）、成对的违规写法和改法（`examples.md`）、示例、给 OpenSpec 用的规则片段 |
 | `.claude/hooks/pystepmap_check.py` 和 `.claude/settings.json` 里的一条钩子 | 编辑 `.py` 之后自动检查这个文件，有违规退回给 AI |
 | `.mcp.json` 里的 `pystepmap` | MCP 服务：查功能线、反查节点、重新分析、看流程差异、没走到的结局 |
 | `.claude/pystepmap-kit.json` | 清单：写了哪些文件、原来有没有同名的 MCP 服务，撤销时用 |

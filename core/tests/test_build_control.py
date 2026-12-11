@@ -78,12 +78,38 @@ def spin():
     # 循环体里只有 break / continue、循环头里也没有有意义的调用：循环不画
     b = fg_of(tmp_path, src, "bare")
     assert [n.type for n in b.nodes] == ["start", "step", "end", "end"]
-    # while True 也有 loop_exit（多一条走不到的连线可以接受，少一条真实路径不行）
+    # 恒为真的 while 没有 loop_exit：后面不补走不到的"执行到函数末尾"
     s = fg_of(tmp_path, src, "spin")
-    loop, work_n, fell = node_by(s, type="loop"), node_by(s, type="step"), s.nodes[-2]
-    assert fell.title == "执行到函数末尾"
-    assert {(loop.id, work_n.id, "loop_each"), (work_n.id, loop.id, "loop_back"),
-            (loop.id, fell.id, "loop_exit")} <= _edges(s)
+    loop, work_n = node_by(s, type="loop"), node_by(s, type="step")
+    assert [n.title for n in s.nodes if n.type == "end"] == ["未捕获异常退出"]
+    assert {(loop.id, work_n.id, "loop_each"), (work_n.id, loop.id, "loop_back")} <= _edges(s)
+    assert not [e for e in s.edges if e.kind == "loop_exit"]
+    check = run_selfcheck({s.key: s}, [])
+    assert check.dead_ends == [] and check.unreachable == []
+
+
+def test_while_true_leaves_only_through_break(tmp_path):
+    src = '''
+def work(): ...
+def stop(): ...
+def wf():
+    while True:
+        if stop():
+            break
+        work()
+    else:
+        work()
+    return 1
+def ones():
+    while 1:
+        work()
+'''
+    g = fg_of(tmp_path, src, "wf")
+    assert not [e for e in g.edges if e.kind == "loop_exit"]
+    assert [n.line for n in g.nodes if n.type == "step"] == [8]  # 只画循环体里的 work()；else 体里的走不到、不画
+    assert _reaches(g, node_by(g, type="start").id, node_by(g, line=11).id)  # 经 break 走到 return 1
+    o = fg_of(tmp_path, src, "ones")
+    assert "执行到函数末尾" not in [n.title for n in o.nodes]
 
 
 def test_nested_loop_keeps_inner_loop_exit(tmp_path):

@@ -5,14 +5,21 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Protocol
 
 from pystepmap import requirements as rq
 from pystepmap.model import ProjectGraph, to_json
+from pystepmap.runpath import Outcome
 
-from .shared import Uncovered
+
+class Missed(Protocol):
+    """没走到的结局：outcomes(功能线 sid) 给这条线上的（shared.Uncovered、merged.MergedView 都是）；不是图里的线抛
+    LookupError。"""
+
+    def outcomes(self, line_sid: str | None = None) -> list[Outcome]: ...
 
 
-def _coverage(cmp: rq.Comparison, missed: Uncovered | None) -> list[dict]:
+def _coverage(cmp: rq.Comparison, missed: Missed | None) -> list[dict]:
     """设计的每个结局：covered（有测试走到）/ uncovered / uncertain（运行之后代码改过，对不上）/ added（那次运行时还没有这个结局）/ missing（实现里还
     没有）/ unknown（没有跑完的测试运行，或者功能线对不上）。"""
     state: dict[str, str] = {}
@@ -29,9 +36,9 @@ def _coverage(cmp: rq.Comparison, missed: Uncovered | None) -> list[dict]:
             for title, kind, sid in cmp.outcomes]
 
 
-def requirements_view(root: Path, graph: ProjectGraph, missed: Uncovered | None, run_id: int | None) -> dict:
-    """{"requirements": [...], "graph": 设计流程的图（和分析结果同一个格式；读不懂的需求不在里面）, "run": 算测试覆盖
-    用的运行 id 或 None}。每条需求：id、title、status、line、description、flow、file、text（文件原文；读不了的文件为空）、errors、
+def requirements_view(root: Path, graph: ProjectGraph, missed: Missed | None, basis: str | None) -> dict:
+    """{"requirements": [...], "graph": 设计流程的图（和分析结果同一个格式；读不懂的需求不在里面）, "basis": 算测试覆盖
+    用的是哪些运行（合起来看的说明，如"全量 #22（12-08 14:03）+ 之后 7 次部分运行"）或 None}。每条需求：id、title、status、line、description、flow、file、text（文件原文；读不了的文件为空）、errors、
     archived（OpenSpec 已归档的变更里的：当时的设计）、deletes（删除块：没有设计图，对照反过来）、design_line（它在
     graph 里的功能线 id，读不懂、删除块时 None）、comparison（读不懂、有 later 时 None）、reachable_status、later、
     unordered、also_changing。comparison：line_sid、line_title、matches、differences（kind、text、type、title、node——实现里的
@@ -80,4 +87,4 @@ def requirements_view(root: Path, graph: ProjectGraph, missed: Uncovered | None,
                 "outcomes": outcomes}
             item["reachable_status"] = rq.reachable_status(r, cmp, covered)
         out.append(item)
-    return {"requirements": out, "graph": json.loads(to_json(design)), "run": run_id if missed is not None else None}
+    return {"requirements": out, "graph": json.loads(to_json(design)), "basis": basis if missed is not None else None}

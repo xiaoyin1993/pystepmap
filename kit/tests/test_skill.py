@@ -64,10 +64,14 @@ def test_skill_exists_with_frontmatter():
 
 
 def test_skill_is_split_and_short():
-    """SKILL.md 控制在 455 行以内；DBOS 的部分在 dbos.md，SKILL.md 里有指向它的链接。"""
-    assert len(SKILL.read_text(encoding="utf-8").splitlines()) <= 455
-    assert {"SKILL.md", "dbos.md"} <= set(BLOCKS_BY_FILE)
-    assert "(dbos.md)" in SKILL.read_text(encoding="utf-8")
+    """SKILL.md 是规则卡：正文不超过 6 KB，四条规则都在；成对的违规 / 改法示例在 examples.md，DBOS 在 dbos.md，
+    SKILL.md 里有指向它们的链接。"""
+    body = SKILL.read_text(encoding="utf-8").split("---", 2)[2]
+    assert len(body.encode("utf-8")) <= 6 * 1024
+    assert "(examples.md)" in body and "(dbos.md)" in body
+    assert {"SKILL.md", "examples.md", "dbos.md"} <= set(BLOCKS_BY_FILE)
+    for rule in ("SM001", "SM002", "SM003", "SM004"):
+        assert rule in body
 
 
 def test_route_functions_as_workflows_have_their_own_page():

@@ -37,7 +37,8 @@
                                                     这条记录 / 没有存图（code no_graph：结构版本 5 时存的记录）
     GET    /api/projects/{id}/requirements          项目里的需求（现读 .pystepmap/requirements/ 和 OpenSpec 的 flow 块）、各自和最新
                                                     一次分析的对照（已归档、后来又被改过 / 删掉的给 later，不对照）、
-                                                    设计流程的图（requirements_view.py 说明了形状）；404
+                                                    设计流程的图（requirements_view.py 说明了形状）；结局的测试情况按合起来看
+                                                    （basis 说用了哪些运行）；404
     GET    /api/projects/{id}/line-tests?line=<功能线 sid>
                                                     只跑这条线的话会跑哪些测试：{"ok", "code", "reason", "tests": [测试 id],
                                                     "base_run": 名单取自哪次全量运行}；还没有全量运行（no_full_run）、没有测试
@@ -79,9 +80,17 @@
                                                     传输。404：没有这次运行 / 没有路径（没跑完）/ 没有这个测试
     GET    /api/projects/{id}/runs/{run_id}/uncovered[?line=<功能线 sid>]
                                                     {"outcomes": [{function, node, title, end_kind, file, line, uncertain, added}],
-                                                     "stale": bool}；404：没有这次运行 / 没有路径 / 最新的图里没有这条线
+                                                     "stale": bool, "elsewhere": int}；部分运行（只跑一条线的、命令行的）只给
+                                                    合起来看也没走到的（没执行到的函数不下结论），elsewhere 是它自己没走到、
+                                                    合起来有别的运行走到了的个数；全量运行 elsewhere 为 0。只跑一条线的运行
+                                                    问别的线 409 scoped；404：没有这次运行 / 没有路径 / 最新的图里没有这条线
+    GET    /api/projects/{id}/test-state            每条功能线合起来看的测试情况（merged.py）：{"basis": 用了哪些运行 | null,
+                                                     "base_run": 最近一次全量 | null, "partial_runs": 之后几次部分运行,
+                                                     "lines": {sid: {"state": none|stale|ok, "last_run", "missed"}}}；一次有
+                                                    路径的运行都没有时 basis 为 null、每条线 none；没有分析 404
 
-项目：{id, name, root, created_at, updated_at, analyzing, analysis}。
+项目：{id, name, root, created_at, updated_at, analyzing, busy_with, analysis}。busy_with（/status 里也有）：拿着项目锁的是
+  命令行 pystepmap test 时 "cli_tests"（locks.holder），否则 null；这时 analyzing 为 false。
   analyzing：本进程在分析它，或者别的进程（pystepmap mcp 等）拿着它的分析锁。锁一直拿到新的分析存好、旧的清理完：
   analyzing 从 true 变成 false 之后再取，拿到的一定是新结果。运行测试拿的是同一把锁，但本进程在跑这个项目的测试
   （阶段 testing、processing）时 analyzing 为 false——那时看 /status 的 running；运行前的重新分析（阶段 analyzing）算分析。
@@ -162,7 +171,7 @@ from pystepmap.engineid import ENGINE_VERSION
 from pystepmap.index import (
     _configured_source_roots as check_source_roots,  # 引擎建索引时检查源码根用的同一个函数
 )
-from pystepmap.model import from_json
+from pystepmap.model import ProjectGraph, from_json
 from pystepmap.query import line_functions
 from pystepmap.runpath import run_paths_from_json
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -175,6 +184,8 @@ from .flows import (
     reanalyze_project,
     remove_project,
 )
+from .locks import holder
+from .merged import MergedView, merged_view, run_kind
 from .requirements_view import requirements_view
 from .shared import (
     NO_FACTS,
@@ -295,14 +306,14 @@ class _Overlay:
         self._items: OrderedDict[tuple[int, int], Uncovered] = OrderedDict()
         self._lock = threading.Lock()
 
-    def get(self, project_id: str, run_id: int, analysis_id: int) -> Uncovered | None:
-        """None：分析或运行刚被清理掉了。"""
+    def get(self, project_id: str, run_id: int, analysis_id: int, graph: ProjectGraph | None = None) -> Uncovered | None:
+        """None：分析或运行刚被清理掉了。graph：analysis_id 那次分析已经解析好的图（没有时从库里取、现解析）。"""
         key = (analysis_id, run_id)
         with self._lock:
             if key in self._items:
                 self._items.move_to_end(key)
                 return self._items[key]
-        found = uncovered_of(self._store, project_id, run_id, analysis_id)
+        found = uncovered_of(self._store, project_id, run_id, analysis_id, graph)
         if found is None:
             return None
         with self._lock:
@@ -468,6 +479,8 @@ def create_api(store: Store) -> FastAPI:
         """在分析：项目锁被拿着，而且不是因为本进程在跑它的测试（跑测试时拿同一把锁；运行前的重新分析算在分析）。"""
         if not is_analyzing(store, project_id):
             return False
+        if holder(home, project_id) == "cli_tests":  # 命令行在跑测试：不是分析
+            return False
         now = runner.running(home, project_id)
         return now is None or now["phase"] == "analyzing"
 
@@ -480,7 +493,8 @@ def create_api(store: Store) -> FastAPI:
     def view(project: dict, analysis: dict | None) -> dict:
         return {"id": project["id"], "name": project["name"], "root": project["root"],
                 "created_at": project["created_at"], "updated_at": project["updated_at"],
-                "analyzing": analyzing(project["id"]), "analysis": analysis, "mcp_tests": project["mcp_tests"]}
+                "analyzing": analyzing(project["id"]), "busy_with": holder(home, project["id"]), "analysis": analysis,
+                "mcp_tests": project["mcp_tests"]}
 
     def project_view(project_id: str) -> dict:
         """项目和它最新一次分析的摘要"""
@@ -533,7 +547,8 @@ def create_api(store: Store) -> FastAPI:
         project = project_or_404(project_id)
         latest = store.latest_analysis(project_id)
         busy = analyzing(project_id)
-        tests = {"run": run_brief(store.latest_run(project_id)), "running": runner.running(home, project_id) is not None}
+        tests = {"run": run_brief(store.latest_run(project_id)), "running": runner.running(home, project_id) is not None,
+                 "busy_with": holder(home, project_id)}
         if latest is None:
             return {"analysis_id": None, "analyzing": busy,
                     "stale": {"checked": False, "reason": "这个项目还没有分析结果"}, "base_id": None, "has_diff": False,
@@ -861,18 +876,46 @@ def create_api(store: Store) -> FastAPI:
         latest = store.latest_analysis(project_id)
         if latest is None:
             raise ApiError(404, "这个项目还没有分析结果")
-        scope = run.get("scope")
-        if scope is not None and (line or None) != scope["line"]:  # 只跑了一条线：别的线上"没走到"说明不了什么
+        scope, kind = run.get("scope"), run_kind(run)
+        if kind == "line" and (line or None) != scope["line"]:  # 只跑了一条线：别的线上"没走到"说明不了什么
             raise ApiError(409, f"运行 #{run_id} 只跑了功能线「{scope['line_title']}」的测试，别的功能线上哪些结局没走到要看"
                                 "全量的运行", code="scoped", line=scope["line"])
-        found = overlay.get(project_id, run_id, latest["id"])
+        graph = design_base.get(latest["id"])
+        found = None if graph is None else overlay.get(project_id, run_id, latest["id"], graph)
         if found is None:
             raise ApiError(404, "分析结果或这次运行刚被清理掉了，请再取一次")
         try:
-            outcomes = found.outcomes(line or None)
+            outcomes, elsewhere = found.outcomes(line or None), 0
+            if kind != "full":  # 部分运行：没执行到的函数不下结论，只留合起来也没走到的
+                view = merged_for(project_or_404(project_id), latest, graph)
+                if view is not None:
+                    outcomes, elsewhere = view.split_for_run(run_id, line or None)
         except LookupError:
             raise ApiError(404, f"最新一次分析的图里没有这条功能线：{line}") from None
-        return {"outcomes": [asdict(o) for o in outcomes], "stale": latest["id"] != run["analysis_id"]}
+        return {"outcomes": [asdict(o) for o in outcomes], "stale": latest["id"] != run["analysis_id"],
+                "elsewhere": elsewhere}
+
+    def merged_for(project: dict, latest: dict, graph: ProjectGraph) -> MergedView | None:
+        """合起来看的测试情况（最新一次分析的图上；没有有路径的运行时 None）。"""
+        return merged_view(store, project["id"], latest["id"], graph, Path(project["root"]),
+                           lambda rid: overlay.get(project["id"], rid, latest["id"], graph))
+
+    @api.get("/projects/{project_id}/test-state")
+    def test_state(project_id: str) -> dict:
+        """每条功能线合起来看的测试情况"""
+        project = project_or_404(project_id)
+        latest = store.latest_analysis(project_id)
+        if latest is None:
+            raise ApiError(404, "这个项目还没有分析结果")
+        graph = design_base.get(latest["id"])
+        if graph is None:
+            raise ApiError(404, "分析结果刚被清理掉了，请再取一次")
+        view = merged_for(project, latest, graph)
+        if view is None:
+            return {"basis": None, "base_run": None, "partial_runs": 0,
+                    "lines": {(ln.sid or ln.id): {"state": "none", "last_run": None, "missed": 0} for ln in graph.lines}}
+        return {"basis": view.basis_text(), "base_run": None if view.base is None else view.base["id"],
+                "partial_runs": len(view.partials), "lines": {sid: asdict(st) for sid, st in view.states().items()}}
 
     @api.get("/projects/{project_id}/requirements")
     def requirements(project_id: str) -> dict:
@@ -884,8 +927,7 @@ def create_api(store: Store) -> FastAPI:
         graph = design_base.get(latest["id"])
         if graph is None:
             raise ApiError(404, "分析结果刚被清理掉了，请再取一次")
-        run = store.latest_full_run(project_id)  # 结局的测试覆盖只看全量的运行
-        missed = overlay.get(project_id, run["id"], latest["id"]) if run is not None else None
-        return requirements_view(Path(project["root"]), graph, missed, run["id"] if run is not None else None)
+        view = merged_for(project, latest, graph)  # 结局的测试覆盖按合起来看
+        return requirements_view(Path(project["root"]), graph, view, None if view is None else view.basis_text())
 
     return api

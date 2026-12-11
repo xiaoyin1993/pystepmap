@@ -64,7 +64,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 
 from .store import private_dir, private_file
 
@@ -261,8 +261,11 @@ def _without_own_venv(env: dict[str, str], root: str) -> dict[str, str]:
 
 
 def _environment(root: str, graph_path: Path, trace_path: Path, plugin_dir: Path,
-                 only_path: Path | None = None) -> dict[str, str]:
-    env = _without_own_venv(dict(os.environ), root)
+                 only_path: Path | None = None, *, keep_caches: bool = False, quiet: bool = False) -> dict[str, str]:
+    """keep_caches（命令行的 pystepmap test）：只加插件——不关 pytest 的缓存（--lf / --sw 要用）、不设
+    PYTHONDONTWRITEBYTECODE，也不去掉 pystepmap 自己的虚拟环境（调用的人的终端就是项目的环境：pystepmap 常常就装在
+    项目自己的虚拟环境里）；quiet：PYSTEPMAP_QUIET=1（插件在 pytest 的汇总里只说错误）。"""
+    env = dict(os.environ) if keep_caches else _without_own_venv(dict(os.environ), root)
     env["PYSTEPMAP_GRAPH"] = str(graph_path)
     env["PYSTEPMAP_TRACE_OUT"] = str(trace_path)
     env.pop("PYSTEPMAP_ONLY_TESTS", None)  # 继承来的不算：只跑哪些测试由这次运行自己定
@@ -271,13 +274,19 @@ def _environment(root: str, graph_path: Path, trace_path: Path, plugin_dir: Path
     old_path = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = str(plugin_dir) + (os.pathsep + old_path if old_path else "")
     old_opts = env.get("PYTEST_ADDOPTS", "")
-    env["PYTEST_ADDOPTS"] = (old_opts + " " if old_opts.strip() else "") + PYTEST_PLUGIN_OPTIONS
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    added = f"-p {PLUGIN_MODULE}" if keep_caches else PYTEST_PLUGIN_OPTIONS
+    env["PYTEST_ADDOPTS"] = (old_opts + " " if old_opts.strip() else "") + added
+    if not keep_caches:
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.pop("PYSTEPMAP_QUIET", None)
+    if quiet:
+        env["PYSTEPMAP_QUIET"] = "1"
     return env
 
 
-def _pump(fd: int, tail: deque, stop: threading.Event) -> None:
-    """把输出逐行放进 tail（只留最后 TAIL_LINES 行）。每读到一块只从后往前找这一块里最后 TAIL_LINES 行（前面的反正会被
+def _pump(fd: int, tail: deque, stop: threading.Event, echo: BinaryIO | None = None) -> None:
+    """echo 给出时读到的每一块先原样写进去并 flush（写不进去了——比如 `| head` 已经关了——就不再写，照常读完）。
+    把输出逐行放进 tail（只留最后 TAIL_LINES 行）。每读到一块只从后往前找这一块里最后 TAIL_LINES 行（前面的反正会被
     挤掉：输出刷屏时花的时间和一块里有多少行无关，也不和接口抢太多 GIL），手里最多留一段不到 _READ_CHUNK 字节的半行。很长的行只留
     第一段（截到 LINE_CHARS 字），后面的部分丢掉。用 select 等数据、每 0.1 秒看一次 stop：管道的写端被一个逃出进程组
     的进程拿着时（读不到结尾），run_tests 置位 stop 就能让这个线程结束，再关掉我们这一端。"""
@@ -295,6 +304,12 @@ def _pump(fd: int, tail: deque, stop: threading.Event) -> None:
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
+            if echo is not None:
+                try:
+                    echo.write(chunk)
+                    echo.flush()
+                except (OSError, ValueError):
+                    echo = None
             data = rest + chunk
             end = data.rfind(b"\n")
             if end >= 0:
@@ -422,16 +437,19 @@ def _wait_for(proc: subprocess.Popen, cancel: threading.Event, deadline: float) 
 
 def run_tests(root: str, command: str, *, graph_path: Path, trace_path: Path, plugin_dir: Path,
               timeout: float, cancel: threading.Event, output: deque | None = None,
-              scratch: Path | None = None, only_path: Path | None = None) -> RunResult:
+              scratch: Path | None = None, only_path: Path | None = None, echo: BinaryIO | None = None,
+              keep_caches: bool = False, quiet: bool = False) -> RunResult:
     """在 root 里用 /bin/sh -c 执行 command（环境变量、进程组、超时、取消见模块说明），返回结果。从不抛 Exception：
     起不来时 status 为 failed_to_start。output 给出时（一个 deque）输出边跑边放进去（运行中看输出用）；scratch 是这次
     运行的临时目录，服务被强杀时看门狗删掉它。cancel 在开始之前就置位时什么都不执行，直接 cancelled。only_path：
     只跑一条功能线的测试时，名单文件（JSON，测试 id 的列表）的路径——记录插件收集完测试后只留名单里的
-    （PYSTEPMAP_ONLY_TESTS，见 core 的 trace.pytest_collection_modifyitems；名单读不了时插件一个测试都不跑）。"""
+    （PYSTEPMAP_ONLY_TESTS，见 core 的 trace.pytest_collection_modifyitems；名单读不了时插件一个测试都不跑）。
+    echo：命令行 pystepmap test 用，输出原样转给它（标准输出和标准错误合在一个管道里）；keep_caches、quiet 见
+    _environment。timeout 可以是 math.inf（不限时）。"""
     tail: deque = output if output is not None else deque(maxlen=TAIL_LINES)
     if cancel.is_set():
         return RunResult("cancelled", None, 0.0, [], CANCELLED_BEFORE_START)
-    env = _environment(root, graph_path, trace_path, plugin_dir, only_path)
+    env = _environment(root, graph_path, trace_path, plugin_dir, only_path, keep_caches=keep_caches, quiet=quiet)
     started = time.monotonic()
     try:
         proc = subprocess.Popen(["/bin/sh", "-c", command], cwd=root, env=env, stdin=subprocess.DEVNULL,
@@ -445,7 +463,7 @@ def run_tests(root: str, command: str, *, graph_path: Path, trace_path: Path, pl
     status, exit_code, seconds, problem = "", None, 0.0, None
     try:  # 看门狗、读输出的线程也在这里面起：起不来时进程组照样结束
         watchdog = _start_watchdog(pgid, scratch)
-        reader = threading.Thread(target=_pump, args=(proc.stdout.fileno(), tail, stop), daemon=True,
+        reader = threading.Thread(target=_pump, args=(proc.stdout.fileno(), tail, stop, echo), daemon=True,
                                   name="pystepmap-test-output")
         reader.start()
         status = _wait_for(proc, cancel, started + timeout)
@@ -477,6 +495,7 @@ class _Run:
     started_at: str
     started: float
     phase: str = "preparing"
+    phase_since: float = 0.0  # 进入这个阶段时的 time.monotonic()
     announced: bool = False  # 流程已经走到"标记正在忙"
     given_up: bool = False  # launch 已经不等了（之后的失败要记下来）
     result: dict | None = None
@@ -572,8 +591,8 @@ def announce(home: Path, project_id: str) -> None:
 def set_phase(home: Path, project_id: str, phase: str) -> None:
     with _lock:
         run = _runs.get(_key(home, project_id))
-        if run is not None:
-            run.phase = phase
+        if run is not None and run.phase != phase:
+            run.phase, run.phase_since = phase, time.monotonic()
 
 
 def set_live(home: Path, project_id: str, live: object | None) -> None:
@@ -594,14 +613,17 @@ def live(home: Path, project_id: str) -> object | None:
 
 
 def running(home: Path, project_id: str) -> dict | None:
-    """本进程里这个项目正在进行的运行：{"started_at", "seconds", "phase", "scope"}；没有时 None。scope：只跑一条
-    功能线的测试时 {"line", "line_title", "tests"}，全部测试时 None（launch 时给的）。"""
+    """本进程里这个项目正在进行的运行：{"started_at", "seconds", "phase", "scope", "testing_seconds"}；没有时 None。
+    scope：只跑一条功能线的测试时 {"line", "line_title", "tests"}，全部测试时 None（launch 时给的）。testing_seconds：
+    阶段是 testing 时进入 testing 以来的秒数（界面估剩余时间用，不算前面的分析），别的阶段 None。"""
     with _lock:
         run = _runs.get(_key(home, project_id))
         if run is None or not run.announced:
             return None
-        return {"started_at": run.started_at, "seconds": round(time.monotonic() - run.started, 1), "phase": run.phase,
-                "scope": run.scope}
+        now = time.monotonic()
+        return {"started_at": run.started_at, "seconds": round(now - run.started, 1), "phase": run.phase,
+                "scope": run.scope,
+                "testing_seconds": round(now - run.phase_since, 1) if run.phase == "testing" else None}
 
 
 def cancel_run(home: Path, project_id: str) -> str | None:

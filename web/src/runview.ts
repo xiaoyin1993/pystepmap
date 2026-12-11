@@ -4,7 +4,7 @@
 // 走到过的节点亮、别的暗）和进度的说明文字（liveCountParts 等）也在这里。
 // 时间：一个节点的耗时含它调用的函数（return f() 的时间算在步骤上，结局没有）；耗时为 0 的节点只写次数。
 
-import type { LiveProgress, RunInfo, RunPathsJson, TestRow, UncoveredJson } from './api'
+import type { LineTestState, LiveProgress, RunInfo, RunningInfo, RunPathsJson, TestRow, UncoveredJson } from './api'
 import { drillTargets, type ChangeStop } from './diffview'
 import { buildLineView, drillChainOf, drillSteps, setOpen, type CollapseOptions } from './graph'
 import type { CardView, EdgeView, FlowLine, FunctionGraph, LineTask, LineView, Point, ProjectGraph, ViewState } from './graph'
@@ -372,10 +372,13 @@ export interface LaunchScope {
   tests: number
 }
 
-/** 一次运行对画布上这条线来说是什么：全量（full）、只跑了这条线的测试（here）、只跑了别的线的测试（other） */
+/**
+ * 一次运行对画布上这条线来说是什么：全量（full）、只跑了这条线的测试（here）、只跑了别的线的测试（other）、终端里
+ * pystepmap test 只跑了一部分测试（cli）
+ */
 export interface RunScopeView {
-  kind: 'full' | 'here' | 'other'
-  /** 列表上的标签："全量" / "「标题」" */
+  kind: 'full' | 'here' | 'other' | 'cli'
+  /** 列表上的标签："全量" / "命令行（全量）" / "命令行" / "「标题」" */
   label: string
   /** 只跑了一条线时那条线的标题（界面上手工改过的用改过的），全量时空串 */
   title: string
@@ -384,17 +387,28 @@ export interface RunScopeView {
 /** 运行列表上一次运行的范围。titleOf：功能线 sid → 界面上的标题（找不到时用运行记下的标题） */
 export function runScopeView(run: RunInfo, line: string, titleOf: (sid: string) => string | undefined = () => undefined): RunScopeView {
   const s = run.scope
-  if (!s) return { kind: 'full', label: '全量', title: '' }
+  if (run.kind === 'cli') return { kind: 'cli', label: '命令行', title: '' }
+  if (!s) return { kind: 'full', label: run.summary.via === 'cli' ? '命令行（全量）' : '全量', title: '' }
   const title = titleOf(s.line) || s.line_title || s.line
   return { kind: s.line === line ? 'here' : 'other', label: `「${title}」`, title }
 }
 
-/** 这次运行能代表这条线的情况吗：全量运行，或者只跑了这条线的测试 */
+/** 运行列表上范围标签的提示：全部测试 / 只跑了这条线的 N 个测试 / 终端里跑的（全部或一部分） */
+export function runScopeTip(run: RunInfo): string {
+  if (run.scope) return `只跑了这条线的 ${run.scope.tests} 个测试`
+  if (run.kind === 'cli') return '在终端里用 pystepmap test 跑的，只跑了一部分测试'
+  return run.summary.via === 'cli' ? '在终端里用 pystepmap test 跑的全部测试' : '全部测试'
+}
+
+/** 这次运行能代表这条线的情况吗：全量运行、只跑了这条线的测试，或者终端里只跑了一部分测试的（可能走过任何一条线） */
 export const runFitsLine = (run: RunInfo, line: string): boolean => run.scope === null || run.scope.line === line
 
-/** 这条线的面板默认选哪次运行：最新的一次全量运行、或只跑了这条线的运行（runs 新的在前）；都没有时 null */
+/**
+ * 这条线的面板默认选哪次运行：最新的一次全量运行、或只跑了这条线的运行（runs 新的在前）；终端里只跑了一部分的运行
+ * 不一定走过这条线，只在没有前两种时才选；都没有时 null
+ */
 export function defaultRunFor(runs: RunInfo[], line: string): number | null {
-  return runs.find((r) => runFitsLine(r, line))?.id ?? null
+  return (runs.find((r) => r.kind !== 'cli' && runFitsLine(r, line)) ?? runs.find((r) => runFitsLine(r, line)))?.id ?? null
 }
 
 /**
@@ -412,6 +426,78 @@ export function liveBarText(scope: LaunchScope | null, line: string): string {
   if (!scope || scope.line === null) return LIVE_BAR_TEXT
   if (scope.line === line) return `正在跑这条线的 ${scope.tests} 个测试…亮的是到目前为止走到过的节点（已跑完的测试合起来）；跑完后可以按测试看路径和耗时`
   return `正在跑「${scope.title}」的 ${scope.tests} 个测试…亮的是它们到目前为止在这条线上走到过的节点；跑完后到那条线上按测试看`
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 剩余时间：一开始按上次同类运行的用时，随进度逐渐换成按这次的速度
+
+const FINISHED = new Set(['ok', 'tests_failed'])
+
+/**
+ * 估剩余时间参照的上次用时（秒）：全部测试时是最近一次跑完（通过或有失败）、在平台上跑的全量运行的测试命令用时；
+ * 一条线时是最近一次跑完的、只跑这条线的运行；没有、不知道在跑什么（scope 为 null）时 null。终端里跑的不算（命令
+ * 是调用的人给的，和平台上确认过的那条不一定一样）
+ */
+export function referenceSeconds(runs: RunInfo[], scope: LaunchScope | null): number | null {
+  if (!scope) return null
+  const same = (r: RunInfo) => (scope.line === null ? r.kind === 'full' && r.summary.via !== 'cli' : r.kind === 'line' && r.scope?.line === scope.line)
+  const last = runs.find((r) => FINISHED.has(r.status) && same(r))
+  return last ? last.summary.seconds : null
+}
+
+/**
+ * 还要多久（秒）。p：已跑完几个、一共几个；t：测试命令已经跑了几秒；L：上次的用时。f = done / collected；
+ * R1 = max(L·(1−f), L−t)（按上次；一个都还没跑完时没有进度可言，只按时间 L−t）；R2 = t·(1−f)/f（按这次的速度）；
+ * 两个都有时按进度加权 (1−f)·R1 + f·R2；没有上次时跑了至少 3 个、5% 才用 R2；一共几个不知道、t 不知道时 null。不说负数
+ */
+export function estimateRemaining(p: { done: number; collected: number | null }, t: number | null, L: number | null): number | null {
+  if (p.collected === null || p.collected <= 0 || t === null) return null
+  const f = Math.max(0, Math.min(1, p.done / p.collected))
+  const r2 = p.done >= 1 && f > 0 ? (t * (1 - f)) / f : null
+  if (L !== null) {
+    const r1 = p.done === 0 ? L - t : Math.max(L * (1 - f), L - t)
+    return Math.max(0, r2 === null ? r1 : (1 - f) * r1 + f * r2)
+  }
+  return p.done >= 3 && f >= 0.05 && r2 !== null ? Math.max(0, r2) : null
+}
+
+/** "约还要 40 秒" / "约还要 3 分"；10 秒以内"快好了"；不知道时空串 */
+export function remainingText(s: number | null): string {
+  if (s === null) return ''
+  if (s < 10) return '快好了'
+  if (s < 60) return `约还要 ${Math.round(s / 10) * 10} 秒`
+  return `约还要 ${Math.round(s / 60)} 分`
+}
+
+/** 跑完的百分比："37%"；一共几个不知道时空串 */
+export function percentText(p: { done: number; collected: number | null }): string {
+  if (p.collected === null || p.collected <= 0) return ''
+  return `${Math.floor((Math.min(p.done, p.collected) / p.collected) * 100)}%`
+}
+
+/** 正在跑的运行还要多久（秒）：只在测试命令阶段、知道进度时估；t 是上次查到的 testing_seconds 加之后本机走过的 since 秒 */
+export function runningRemaining(r: RunningInfo | null, since: number, L: number | null): number | null {
+  if (!r || r.phase !== 'testing' || !r.progress || r.testing_seconds === null) return null
+  return estimateRemaining(r.progress, r.testing_seconds + Math.max(0, since), L)
+}
+
+/**
+ * 顶栏的提示："已跑完 37 / 100 个，已用 1 分 5 秒；约还要 3 分（按上次全量的用时 5 分 0 秒和这次的速度估算）"；
+ * 没有上次时括号里写"按这次的速度估算"；估不出来时只说前半句
+ */
+export function remainingTip(p: { done: number; collected: number | null }, elapsed: string, remaining: string, L: number | null, scope: LaunchScope | null): string {
+  const done = p.collected !== null ? `已跑完 ${p.done} / ${p.collected} 个` : `已跑完 ${p.done} 个`
+  const head = elapsed ? `${done}，已用 ${elapsed}` : done
+  if (!remaining) return head
+  const basis = L !== null ? `按上次${scope?.line ? '这条线' : '全量'}的用时 ${secondsText(L).replace(/\.\d 秒$/, ' 秒')}和这次的速度估算` : '按这次的速度估算'
+  return `${head}；${remaining}（${basis}）`
+}
+
+/** 侧栏的测试标记（合起来看）：没有测试走过 / 改过之后没再跑过测试；有测试走过、没有数据时 null。basis：按哪些运行合的 */
+export function testMark(st: LineTestState | undefined, basis: string | null): { kind: 'none' | 'stale'; title: string } | null {
+  if (!st || st.state === 'ok') return null
+  if (st.state === 'none') return { kind: 'none', title: `没有测试走过（${basis ? `按${basis}` : '还没有测试运行的记录'}）` }
+  return { kind: 'stale', title: `改过之后没再跑过测试（最近一次走过它的是运行 #${st.last_run}）` }
 }
 
 export interface VerifyItem {

@@ -14,6 +14,8 @@
 // （不取 /uncovered：后端会回 409 scoped）。正在跑的是哪种记在 runningScope 里：这个页面开始的自己记，别处开始的按后端 running.scope 说的（旧版后端不说），别处
 // 开始的（另一个页面、AI 经 MCP）不知道，只说阶段。项目一打开就读测试命令和运行列表（顶栏的"运行全部测试"要用）。
 // 回放（replay.ts）：选中的测试按记录一步步点亮，每步 replaySpeed.ms；换测试、换运行、换线、换页签、画布展开状态变了都停。
+// 侧栏的测试标记（testState，GET /test-state：每条线合起来看有没有测试走过、改过之后有没有再跑过）：打开项目、分析完成、
+// 运行列表里最新的那次变了（跑完一次、终端里 pystepmap test 跑完、窗口回到前台时查到的）时读；旧版后端没有这个接口时为 null。
 
 import { computed, ref, shallowRef, watch } from 'vue'
 import {
@@ -33,6 +35,7 @@ import {
   type RunsResult,
   type TestCommand,
   type TestRow,
+  type TestState,
   type UncoveredJson,
   type UncoveredResult,
 } from './api'
@@ -125,6 +128,8 @@ export const runningScope = shallowRef<LaunchScope | null>(null)
 /** 画布上这条线的测试名单（只跑这条线的话会跑哪些；line 是问的时候的线） */
 export const lineTests = shallowRef<{ line: string; result: LineTestsResult } | null>(null)
 export const lineTestsError = ref('')
+/** 侧栏的测试标记：这个项目每条功能线合起来看的测试情况；还没读到、旧版后端（没有这个接口）、读不到时 null */
+export const testState = shallowRef<{ project: string; state: TestState } | null>(null)
 /** 后端支不支持只跑一条线的测试：unsupported 旧版后端（没有 line-tests 接口），不显示"运行这条线的测试" */
 export const lineRunSupport = ref<'unknown' | 'ok' | 'unsupported'>('unknown')
 /** 正在保存"允许 AI 经 MCP 运行单条功能线的测试" */
@@ -332,6 +337,8 @@ function reset() {
   lineTests.value = null
   lineTestsError.value = ''
   lineTestsKey = ''
+  testState.value = null
+  testStateKey = ''
   lineRunSupport.value = 'unknown'
   mcpSaving.value = false
   runTabLoading = false
@@ -830,7 +837,7 @@ async function launch(id: string, confirmed: string | null, scope: LaunchScope):
     if (g !== gen) return
     if (confirmed !== null) testCommand.value = { command: confirmed, confirmed: true }
     clearTest() // 画布上换成这次运行的进度（选中的是上一次运行的测试）
-    running.value = { started_at: new Date().toISOString(), seconds: 0, phase: 'preparing', progress: null }
+    running.value = { started_at: new Date().toISOString(), seconds: 0, phase: 'preparing', progress: null, testing_seconds: null }
     runningScope.value = scope
     runningAt.value = Date.now()
     lastFailure.value = null
@@ -850,6 +857,8 @@ async function launch(id: string, confirmed: string | null, scope: LaunchScope):
     } else if (isApiError(e) && e.code === 'busy') {
       notify('warning', e.message || '这个项目正在分析或已经在运行测试，等它完成后再试')
       void refreshRuns()
+      // 可能是终端里的 pystepmap test 拿着项目：重取项目列表，知道了（busy_with）按钮就灰着、一直刷新到它跑完
+      void refreshProjects()
     } else if (scope.line !== null && isApiError(e) && e.code !== null && CANNOT_PICK.has(e.code)) {
       // 名单变了（别处刚跑过、重新分析过）：说后端的原因，重新取名单
       notify('warning', `没有开始运行：${e.message}`)
@@ -976,12 +985,48 @@ watch(lineSid, () => {
   if (tab.value === 'run' && liveProgress.value) void refreshRuns()
 })
 
-/** 窗口回到前台：在"运行路径"页签里时查一次运行列表（旧版后端、出过错时重新探一次） */
+/**
+ * 窗口回到前台：查一次运行列表（顶栏的"运行全部测试"、侧栏的测试标记在哪个页签都要用：终端里 pystepmap test 刚跑完的
+ * 那次这样出现）；旧版后端、出过错时只在"运行路径"页签里重新探一次
+ */
 export function onRunPageVisible() {
-  if (tab.value !== 'run' || !projectId.value) return
+  if (!projectId.value) return
   if (runSupport.value === 'ok') void refreshRuns()
-  else void loadRunTab()
+  else if (tab.value === 'run') void loadRunTab()
 }
+
+// 侧栏的测试标记：图是这个项目的、运行列表读过（成没成都算）之后，按（项目、分析、最新的运行）读一次，同样的不重读
+const testStateSeq = createSequencer()
+let testStateKey = ''
+
+async function loadTestState(): Promise<void> {
+  const id = projectId.value
+  const g = graphOf.value
+  if (!id || g?.project !== id || runSupport.value === 'unknown' || backend.value === 'down') return
+  const key = `${id}\u0000${g.analysis}\u0000${runs.value[0]?.id ?? ''}`
+  if (key === testStateKey) return
+  testStateKey = key
+  const n = testStateSeq.begin()
+  try {
+    const state = await api.getTestState(id)
+    if (testStateSeq.isLatest(n) && projectId.value === id) testState.value = { project: id, state }
+  } catch (e) {
+    if (!testStateSeq.isLatest(n) || projectId.value !== id) return
+    // 旧版后端没有这个接口：不显示；别的错（暂时读不到）：留着上次的，下次有变化时再读
+    if (isMissingEndpoint(e)) testState.value = null
+    else testStateKey = ''
+  }
+}
+
+watch([projectId, () => graphOf.value, runSupport, () => runs.value[0]?.id], () => void loadTestState())
+
+// 终端里 pystepmap test 跑完了（项目列表里这个项目不再 busy_with）：马上查一次运行列表，新的那次出现在列表和顶栏上
+watch(
+  () => currentProject.value?.busy_with ?? null,
+  (now, before) => {
+    if (before === 'cli_tests' && now === null && runSupport.value === 'ok') void refreshRuns()
+  },
+)
 
 let started = false
 /** 注册"窗口回到前台"的监听（App 挂载时调用一次） */

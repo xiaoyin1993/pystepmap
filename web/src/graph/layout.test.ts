@@ -14,6 +14,8 @@ import {
   sharedProject,
   trickyProject,
   whileRaiseProject,
+  endlessProject,
+  ENDLESS,
 } from './fixtures/shapes'
 import {
   METRICS,
@@ -336,6 +338,13 @@ describe('排版', () => {
     const parallel = v.edges.filter((e) => e.src.endsWith('cond:n6') && e.dst.endsWith('step:n8'))
     expect(parallel.map((e) => e.kind).sort()).toEqual(['no', 'raise'])
     expect(p.edges[parallel[0].id].points).not.toEqual(p.edges[parallel[1].id].points)
+  })
+
+  it('没有 loop_exit 的循环（while True）：照常排得出来，每个节点都有位置', async () => {
+    const v = buildFunctionView(endlessProject, ENDLESS)
+    const p = await laidOut(v)
+    for (const n of v.nodes) expect(p.boxes[n.id]).toBeDefined()
+    expect(v.edges.filter((e) => e.back).map((e) => e.kind)).toEqual(['loop_back'])
   })
 
   it('循环节点的出边挤在一起：标签都不被别的连线穿过，仍贴着自己那条出边的第一段', async () => {

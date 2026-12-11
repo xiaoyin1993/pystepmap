@@ -56,7 +56,6 @@ SKILL_SUBS: list[tuple[str, str]] = [
     ("（SM001–SM004，代码在 `core/src/pystepmap/lint.py`）", "（SM001–SM004）"),
     ("`kit/hooks/check_edited_file.py`", f"`{HOOK_FILE}`"),
     ("`kit/hooks/pre-commit`", "提交前检查（装了的话）"),
-    ("；测试 `kit/tests/test_skill.py` 会把每个代码块放进\n临时项目跑检查，确认违规写法恰好报这些行、改法零违规。", "。"),
     # 示例装在 .claude 下，从项目根检查 / 分析时这个目录是排除的（什么都查不到）：演示用的命令把 skill 目录当项目目录
     ("1. 在仓库根目录检查改过的文件（路径相对仓库根，可以列多个）：",
      (f"1. 检查改过的文件：在项目根目录运行 `{CMD} check . --files <改过的文件>`（路径相对项目根，可以列多个）。下面拿本 skill\n"
@@ -64,7 +63,10 @@ SKILL_SUBS: list[tuple[str, str]] = [
     ("uv run pystepmap check . --files examples/transfer/transfer_workflow.py", f"{CMD} check {SKILL_DIR} --files {EXAMPLE_NAME}"),
     ("uv run pystepmap analyze examples/transfer ", f"{CMD} analyze {SKILL_DIR} "),
     ("examples/transfer/transfer_workflow.py", f"{SKILL_DIR}/{EXAMPLE_NAME}"),
-    ("本仓库目前不用 DBOS。", ""),
+]
+EXAMPLES_SUBS: list[tuple[str, str]] = [
+    ("；测试 `kit/tests/test_skill.py` 会把每个代码块放进\n临时项目跑检查，确认违规写法恰好报这些行、改法零违规。", "。"),
+    ("examples/transfer/transfer_workflow.py", f"{SKILL_DIR}/{EXAMPLE_NAME}"),
 ]
 REQUIREMENTS_SUBS: list[tuple[str, str]] = [
     ("`kit/openspec/flow-rules.yaml`", f"`{SKILL_DIR}/{OPENSPEC_NAME}`"),
@@ -84,13 +86,14 @@ def asset_sources() -> dict[str, Path]:
     packed = _package_assets()
     if (packed / "SKILL.md").is_file():
         return {"skill": packed / "SKILL.md", "dbos": packed / "dbos.md", "requirements": packed / "requirements.md",
-                "routes": packed / "routes.md", "example": packed / EXAMPLE_NAME,
+                "routes": packed / "routes.md", "examples": packed / "examples.md", "example": packed / EXAMPLE_NAME,
                 "hook": packed / "check_edited_file.py", "pre_commit": packed / "pre-commit",
                 "openspec": packed / OPENSPEC_NAME}
     repo = Path(__file__).resolve().parents[3]
     found = {"skill": repo / ".claude/skills/flow-style/SKILL.md", "dbos": repo / ".claude/skills/flow-style/dbos.md",
              "requirements": repo / ".claude/skills/flow-style/requirements.md",
              "routes": repo / ".claude/skills/flow-style/routes.md",
+             "examples": repo / ".claude/skills/flow-style/examples.md",
              "example": repo / "examples/transfer" / EXAMPLE_NAME, "hook": repo / "kit/hooks/check_edited_file.py",
              "pre_commit": repo / "kit/hooks/pre-commit", "openspec": repo / "kit/openspec/flow-rules.yaml"}
     missing = [str(p) for p in found.values() if not p.is_file()]
@@ -187,6 +190,7 @@ def plan_install(root: Path, command: list[str] | None = None, pre_commit: bool 
         f"{SKILL_DIR}/requirements.md": render(src["requirements"].read_text(encoding="utf-8"), REQUIREMENTS_SUBS,
                                                cmd).encode("utf-8"),
         f"{SKILL_DIR}/routes.md": render(src["routes"].read_text(encoding="utf-8"), [], cmd).encode("utf-8"),
+        f"{SKILL_DIR}/examples.md": render(src["examples"].read_text(encoding="utf-8"), EXAMPLES_SUBS, cmd).encode("utf-8"),
         f"{SKILL_DIR}/{EXAMPLE_NAME}": src["example"].read_bytes(),
         f"{SKILL_DIR}/{OPENSPEC_NAME}": src["openspec"].read_bytes(),
         HOOK_FILE: src["hook"].read_bytes(),

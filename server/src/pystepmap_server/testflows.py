@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -55,10 +56,17 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 from pystepkit import condition, outcome, step, workflow
 from pystepmap.model import ProjectGraph, from_json
-from pystepmap.runpath import build_run_paths, covered_summary, run_paths_to_json
+from pystepmap.progress import read_selection, read_unsupported
+from pystepmap.runpath import (
+    build_run_paths,
+    covered_summary,
+    run_paths_from_json,
+    run_paths_to_json,
+)
 from pystepmap.verify import (
     RecordError,
     VerifyReport,
@@ -83,14 +91,20 @@ from .flows import (
     take_mark,
 )
 from .live import LiveRun
-from .shared import load_facts, tests_on_line
+from .locks import clear_holder, holder, write_holder
+from .merged import KEEP_CLI_RUNS, line_prints, merged_view, stored_uncovered
+from .shared import (
+    line_entries,
+    load_facts,
+    place_run_functions,
+)
 from .status import staleness
 from .store import NewRun, ProjectMissingError, Store, StoreError, private_file
 from .worker import Analyzer
 
 logger = logging.getLogger(__name__)
 
-KEEP_RUNS = 5  # 每个项目最多保留最近几次测试运行
+KEEP_RUNS = 5  # 每个项目最多保留最近几次测试运行（全量、单条线的分开数）
 MAX_STALE_FILES = 20  # 运行的汇总里最多列几个运行期间变了的文件
 MAX_MISMATCHES = 30  # 运行的汇总里最多列几条不符
 _ERROR_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,99}")
@@ -142,6 +156,11 @@ def pythonpath_hint(command: str) -> str:
     怎么写；否则空串。"""
     sets = [m.group(1) for m in _SETS_PYTHONPATH.finditer(command)]
     return _PYTHONPATH_HINT if any("PYTHONPATH" not in value for value in sets) else ""
+
+
+def unsupported_text(value: str) -> str:
+    """记录插件在没有 sys.monitoring 的 Python 上写的记号（"python 3.11"）说成中文。"""
+    return f"被测项目的 Python 是 {value.removeprefix('python ').strip()}，低于 3.12，记录插件记不了（它要用 sys.monitoring）"
 
 
 def exit_text(code: int | None) -> str:
@@ -274,11 +293,16 @@ def _no_paths(status: str, exit_code: int | None, summary: dict) -> dict:
 @step(title="标记这个项目正在忙")
 def mark_busy(store: Store, project_id: str) -> dict:
     """和分析用同一个标记、同一把锁（flows.take_mark）：测试跑着的时候分析、标为已看、另一次运行都得到"正在忙"。拿到
-    了再记下开始的时间（started_at、t0），并告诉进程内的运行表"开始了"（runner.announce：接口据此回 202）。"""
+    了再记下开始的时间（started_at、t0），并告诉进程内的运行表"开始了"（runner.announce：接口据此回 202）；没拿到时
+    记下说给人听的原因（reason）：拿着锁的是终端里的 pystepmap test 时说命令行在跑。"""
     mark = take_mark(store, project_id)
     if mark["marked"]:
         mark["started_at"], mark["t0"] = _now(), time.monotonic()
         runner.announce(store.path.parent, project_id)
+    elif holder(store.path.parent, project_id) == "cli_tests":
+        mark["reason"] = "命令行正在跑这个项目的测试（pystepmap test），等它跑完再运行"
+    else:
+        mark["reason"] = "这个项目正在分析或运行测试，等它结束再运行"
     return mark
 
 
@@ -315,32 +339,40 @@ def _cannot_select(code: str, reason: str) -> dict:
 
 
 def pick_line_tests(store: Store, project_id: str, analysis_id: int | None, line: str) -> dict:
-    """从最近一次跑完的**全量**运行里，找出执行过这条功能线上函数的测试（线上的函数按 analysis_id 那次分析的图）。
+    """找出执行过这条功能线入口函数的测试：看最近一次跑完的全量运行和之后有路径的运行（合起来看，merged），每个测试
+    按最新那次跑它的运行的记录；线上的函数按 analysis_id 那次分析的图。
     返回 {"ok", "tests": [测试 id], "scope": {"line", "line_title", "tests": 个数, "base_run"}, "reason", "code"}；
-    挑不出来时 ok 为假：no_full_run 还没有跑完的全量运行 / no_line 图里没有这条线 / no_index 那次全量运行没有记下每个
-    测试走过的函数 / no_tests 没有测试走过这条线 / storage 读库出错。接口（开始运行之前先问一遍、给界面数个数）和
-    流程的步骤都用它。局限：全量运行之后新写的测试不在名单里（平台还不知道它走哪条线）。"""
+    挑不出来时 ok 为假：no_full_run 还没有有记录的测试运行 / no_line 图里没有这条线 / no_index 那些运行都没有记下每个
+    测试走过的函数 / no_tests 没有测试走过这条线 / storage 读库出错。base_run 是合起来看的那次全量运行，没有时 None。
+    接口（开始运行之前先问一遍、给界面数个数）和流程的步骤都用它。局限：一次都没在有记录的运行里跑过的新测试不在名单里。"""
+    never = _cannot_select("no_full_run", "还没有有记录的测试运行：先运行一次全部测试，或用 pystepmap test 跑一次")
     try:
-        base = store.latest_full_run(project_id)
-        if base is None:
-            return _cannot_select("no_full_run", "还没有跑完的全量测试运行：先运行一次全部测试，平台才知道哪些测试走过这条功能线")
+        if store.latest_full_run(project_id) is None and not store.runs_with_paths_after(project_id, None):
+            return never  # 先说这个（图里有没有这条线是之后的事）
         text = None if analysis_id is None else store.graph_json(analysis_id)
-        if text is None:
+        project = store.get_project(project_id)
+        if text is None or project is None:
             return _cannot_select("storage", "要用的分析不在了")
         graph = from_json(text)
+        # 名单用不着没走到的结局；但合起来看的结果按进程缓存，别处（接口）可能接着用，所以给真的
+        view = merged_view(store, project_id, analysis_id, graph, Path(project["root"]),
+                           stored_uncovered(store, project_id, analysis_id, graph))
+        if view is None:
+            return never
         try:
-            tests = tests_on_line(store, project_id, base["id"], graph, line)
+            tests = view.tests_on_line(line)
         except LookupError:
             return _cannot_select("no_line", f"最新的图里没有这条功能线：{line}")
     except (StoreError, ValueError, OSError) as e:
-        return _cannot_select("storage", f"读全量运行的记录出错：{type(e).__name__}")
-    if tests is None:
-        return _cannot_select("no_index", f"全量运行 #{base['id']} 没有记下每个测试走过哪些函数：重新运行一次全部测试")
+        return _cannot_select("storage", f"读测试运行的记录出错：{type(e).__name__}")
+    if not view.indexed:
+        return _cannot_select("no_index", f"{view.basis_text()}都没有记下每个测试走过哪些函数：重新运行一次全部测试")
     if not tests:
-        return _cannot_select("no_tests", f"全量运行 #{base['id']} 里没有测试走过这条功能线：先给它写测试，再运行一次全部测试")
+        return _cannot_select("no_tests", f"{view.basis_text()}里没有测试走过这条功能线：先给它写测试，再运行一次全部测试")
     title = next(ln.title for ln in graph.lines if (ln.sid or ln.id) == line)
     return {"ok": True, "tests": tests, "reason": "", "code": "",
-            "scope": {"line": line, "line_title": title, "tests": len(tests), "base_run": base["id"]}}
+            "scope": {"line": line, "line_title": title, "tests": len(tests),
+                      "base_run": None if view.base is None else view.base["id"]}}
 
 
 @step(title="挑出走过这条功能线的测试")
@@ -387,13 +419,16 @@ def prepare_run(store: Store, analysis_id: int | None, mark: dict | None = None,
 
 @step(title="运行测试命令")
 def run_test_command(store: Store, project: dict, prepared: dict, cancel: threading.Event, timeout: float | None,
-                     mark: dict | None = None) -> dict:
+                     mark: dict | None = None, echo: BinaryIO | None = None, keep_caches: bool = False,
+                     quiet: bool = False) -> dict:
     """在项目根目录里用 /bin/sh -c 跑测试命令（runner.run_tests：挂记录插件、自成进程组，超时、取消时结束整个进程组；
     超时默认取 PYSTEPMAP_TEST_TIMEOUT）。输出边跑边放进进程内的运行表（GET …/runs/output），只在内存里；跑着的时候运行表
     上挂着这次运行的进度（live.LiveRun：GET …/runs 的 running.progress），命令一结束就取下。服务退出时被
     中止的（runner.cancel_reason 为 shutdown）说明写"服务停止时测试还在跑，被中止了"（测试还没开始的：在运行前的重新分析
     里时写"服务停止时正在重新分析，测试还没开始"，否则"服务停止时测试还没开始"）。返回
-    {"status", "exit_code", "seconds", "reason", "output", "command"（跑的命令原文，只在这次运行的内存里）}。"""
+    {"status", "exit_code", "seconds", "reason", "output", "command"（跑的命令原文，只在这次运行的内存里）}。
+    echo、keep_caches、quiet 原样交给 runner.run_tests（命令行的 pystepmap test 用：输出转给终端、不关 pytest 的缓存、
+    插件在 pytest 的汇总里只说错误）；命令行跑时 project 的 root 是调用的人的当前目录、test_command 是他给的命令。"""
     with _clean_up_if_aborted(mark, prepared):
         home = store.path.parent
         before = (runner.running(home, project["id"]) or {}).get("phase")  # 测试开始之前在哪个阶段（服务停止时的说法用）
@@ -405,7 +440,8 @@ def run_test_command(store: Store, project: dict, prepared: dict, cancel: thread
             result = runner.run_tests(project["root"], project["test_command"], graph_path=prepared["graph_path"],
                                       trace_path=prepared["trace_path"], plugin_dir=prepared["plugin_dir"],
                                       timeout=runner.run_timeout() if timeout is None else timeout, cancel=cancel,
-                                      output=live, scratch=prepared["scratch"], only_path=prepared.get("only_path"))
+                                      output=live, scratch=prepared["scratch"], only_path=prepared.get("only_path"),
+                                      echo=echo, keep_caches=keep_caches, quiet=quiet)
         finally:
             runner.set_live(home, project["id"], None)  # 测试命令结束了：运行中的进度不再给
         reason = result.reason
@@ -460,11 +496,19 @@ def describe_unreadable_records(ran: dict, checked: dict, prepared: dict, mark: 
 @step(title="记下没收到记录的运行")
 def describe_run_without_records(ran: dict, checked: dict, prepared: dict, mark: dict | None = None) -> dict:
     """一条记录都没收到：状态 error，没有路径；说明先说退出码的意思，命令里覆盖了 PYTHONPATH 时说是它挡住了记录插件，
-    再说别的可能，最后"原文见运行输出"；verify 照带（插件报错的个数和类型），ok 为 null（什么都没核对）。"""
+    再说别的可能，最后"原文见运行输出"；verify 照带（插件报错的个数和类型），ok 为 null（什么都没核对）。插件说了被测
+    项目的 Python 低于 3.12（记录里有 unsupported 行）时，说明先说这个，不再列别的可能。"""
     with _clean_up_if_aborted(mark, prepared):
+        try:
+            unsupported = read_unsupported(prepared["trace_path"])
+        except OSError:
+            unsupported = None
         none_found = _NONE_FOUND if prepared.get("scope") and ran["exit_code"] == 5 else ""
-        note = (f"{exit_text(ran['exit_code'])}，没有收到任何记录（执行记录和测试结果都没有）。{none_found}"
-                f"{pythonpath_hint(ran.get('command') or '')}{_MAYBE}{_plugin_note(checked)}原文见运行输出。")
+        if unsupported:
+            note = f"{unsupported_text(unsupported)}；{exit_text(ran['exit_code'])}。{_plugin_note(checked)}原文见运行输出。"
+        else:
+            note = (f"{exit_text(ran['exit_code'])}，没有收到任何记录（执行记录和测试结果都没有）。{none_found}"
+                    f"{pythonpath_hint(ran.get('command') or '')}{_MAYBE}{_plugin_note(checked)}原文见运行输出。")
         summary = {**_empty_summary(ran["seconds"], note), "verify": _verify_summary(checked)}
         return _no_paths("error", ran["exit_code"], summary)
 
@@ -484,29 +528,88 @@ def summarize_run(prepared: dict, ran: dict, checked: dict, mark: dict | None = 
                              _empty_summary(ran["seconds"], f"汇总运行路径时出错（{type(e).__name__}）。"))
 
 
+@step(title="记下这次走过的线的指纹")
+def note_line_prints(root: str, prepared: dict, record: dict, mark: dict | None = None) -> dict:
+    """record 有路径和函数索引时：按这次用的图（prepared 的 graph_path）找出这次走过的每条线（入口函数被名字非空的
+    测试执行过，同 MergedView.tests_on_line），记下它们的指纹（merged.line_print：入口函数和它们直接调用的那一层函数的源码，
+    按存的时候的源码算）。返回 summary 多了 line_prints {线 sid: 指纹} 的 record；没有路径时、算不出来时原样返回
+    （没有指纹的运行看的时候不标"改过"）。"""
+    with _clean_up_if_aborted(mark, prepared):
+        index = record.get("function_index")
+        if record.get("paths") is None or index is None:
+            return record
+        try:
+            graph = from_json(Path(prepared["graph_path"]).read_text(encoding="utf-8"))
+            placed = place_run_functions(graph, run_paths_from_json({**record["paths"], "tests": []}),
+                                         index["functions"])
+            ran = {placed[i] for test, used in index["tests"].items() if test for i in used}
+            walked = [ln.sid or ln.id for ln in graph.lines if line_entries(graph, ln) & ran]
+            prints = line_prints(graph, Path(root), walked)
+        except Exception:  # 指纹只是锦上添花：算不出来就不记，运行照样存
+            logger.exception("记线的指纹时出错")
+            return record
+        return {**record, "summary": {**record["summary"], "line_prints": prints}}
+
+
+@step(title="看这次是不是全量")
+def decide_cli_scope(prepared: dict, ran: dict, record: dict, mark: dict | None = None) -> dict:
+    """命令行跑的那次算不算全量：命令跑完了、插件记下这次没有缩小范围（read_selection：narrowed 为空）并且跑到了
+    最后（complete）、还记下了路径和至少一个用例时范围为空（和平台上点的全量一样），否则 {"kind": "cli"}（部分运行）。
+    插件没写这一项（判断不了）时算部分运行。没有路径的、一个用例都没有的不能当全量：它会顶替合起来看的底、占全量的
+    名额。返回范围换过的 prepared。"""
+    with _clean_up_if_aborted(mark, prepared):
+        try:
+            selection = read_selection(prepared["trace_path"]) if ran["status"] == "finished" else None
+        except OSError:
+            selection = None
+        full = (selection is not None and not selection["narrowed"] and selection["complete"]
+                and record["paths"] is not None and record["summary"].get("tests", 0) > 0)
+        return {**prepared, "scope": None if full else {"kind": "cli"}}
+
+
+@step(title="留话：命令行正在跑这个项目的测试")
+def say_cli_is_running(store: Store, project_id: str, mark: dict | None = None) -> None:
+    """项目锁旁边写一个 holder 文件（locks.write_holder）：平台、MCP 据此说"命令行正在跑这个项目的测试"，不说成
+    "正在分析"。写不了只是别处说不清是谁在忙：记下来，照常跑。"""
+    with clear_mark_if_aborted(mark):
+        try:
+            write_holder(store.path.parent, project_id, "cli_tests")
+        except OSError:
+            logger.warning("写不了项目 %s 的 holder 文件", project_id, exc_info=True)
+
+
+@step(title="删掉留的话")
+def stop_saying_cli_is_running(store: Store, project_id: str) -> None:
+    """放锁之前删掉 holder 文件（放锁之后别人拿到锁时，不能还看见这份留话）。"""
+    clear_holder(store.path.parent, project_id)
+
+
 @step(title="清理这次运行的临时文件")
 def remove_run_files(prepared: dict) -> None:
     runner.remove_scratch(prepared["scratch"])
 
 
 @step(title="保存这次运行")
-def save_run(store: Store, project: dict, prepared: dict, record: dict, mark: dict | None = None) -> int:
-    """连同用的哪次分析、开始和结束的时间、命令原文一起存。项目不存在了（运行期间被删）时抛 ProjectMissingError，
-    写不进去时抛 StoreError。"""
+def save_run(store: Store, project: dict, prepared: dict, record: dict, mark: dict | None = None,
+             via: str = "platform") -> int:
+    """连同用的哪次分析、开始和结束的时间、命令原文一起存。via 是 cli（命令行 pystepmap test 跑的）时 summary 里记
+    via: "cli"（全跑的那次范围为空，靠它在运行列表里标"命令行"）；命令原文取 project 的 test_command（命令行跑的
+    由调用的一方放进去）。项目不存在了（运行期间被删）时抛 ProjectMissingError，写不进去时抛 StoreError。"""
     with clear_mark_if_aborted(mark):
+        summary = {**record["summary"], "via": "cli"} if via == "cli" else record["summary"]
         return store.add_run(project["id"], NewRun(
             analysis_id=prepared["analysis_id"], started_at=mark["started_at"], finished_at=_now(),
             command=project["test_command"], status=record["status"], exit_code=record["exit_code"],
-            summary=record["summary"], tests=record["tests"], paths=record["paths"],
+            summary=summary, tests=record["tests"], paths=record["paths"],
             function_index=record["function_index"], scope=prepared.get("scope")))
 
 
-@step(title="清理旧的运行（全量、单条线各留最近 5 次）")  # 标题要写成字面量；改 KEEP_RUNS 时一起改
+@step(title="清理旧的运行（全量、单条线各留最近 5 次，命令行的部分运行留最近一次全量之后的最多 50 次）")
 def prune_old_runs(store: Store, project_id: str, mark: dict | None = None) -> int:
-    """清理失败不影响这次运行的结果：记下来，下次再清。"""
+    """清理失败不影响这次运行的结果：记下来，下次再清。标题要写成字面量；改 KEEP_RUNS、KEEP_CLI_RUNS 时一起改。"""
     with clear_mark_if_aborted(mark):
         try:
-            return store.prune_runs(project_id, keep=KEEP_RUNS)
+            return store.prune_runs(project_id, keep=KEEP_RUNS, keep_cli=KEEP_CLI_RUNS)
         except StoreError:
             logger.exception("清理项目 %s 的旧运行失败", project_id)
             return 0
@@ -554,6 +657,18 @@ def command_did_not_finish(ran: dict) -> bool:
     return ran["status"] != "finished"
 
 
+@condition(title="命令把记录插件挡住了？")
+def command_hides_plugin(command: str) -> bool:
+    return pythonpath_hint(command) != ""
+
+
+@condition(title="记录插件没挂上？")
+def plugin_failed_to_load(ran: dict) -> bool:
+    """pytest 导入 -p 给的插件失败时以退出码 4 直接退出、一个测试都没跑，输出里有这一句。"""
+    needle = f'Error importing plugin "{runner.PLUGIN_MODULE}"'
+    return ran["exit_code"] == 4 and any(needle in line for line in ran["output"])
+
+
 @condition(title="记录读不了？")
 def records_unreadable(checked: dict) -> bool:
     return not checked["ok"]
@@ -571,7 +686,7 @@ def run_project_tests(store: Store, project_id: str, *, cancel: threading.Event,
                       analyzer: Analyzer | None = None, line: str | None = None) -> dict:
     """取项目 → 有测试命令、确认过 → 检查目录 → 标记正在忙（和分析同一把锁，一直拿到存好；阶段 preparing）→ 图过期
     就先重新分析并保存（阶段 analyzing）→ 准备临时文件 → 在项目根目录里跑测试命令（挂记录插件）→ 读记录、核对（读不了、一条记录都没收到时各自记下）
-    → 汇总运行路径 → 删临时文件 → 存这次运行、只留最近 5 次 → 取消标记。命令没跑完（超时、取消、没能启动）时照样存
+    → 汇总运行路径 → 记下走过的线的指纹 → 删临时文件 → 存这次运行、清理旧的运行 → 取消标记。命令没跑完（超时、取消、没能启动）时照样存
     一条没有路径的运行。cancel：置位时结束测试命令；timeout：秒，None 时取 PYSTEPMAP_TEST_TIMEOUT（默认 1800）；
     analyzer：测试注入的假引擎。line：给出时（功能线的 sid）只跑走过这条线的测试——名单取自最近一次跑完的全量运行
     （select_line_tests），命令不改，由记录插件按名单挑；存下的运行带着范围（scope）。"""
@@ -589,8 +704,7 @@ def run_project_tests(store: Store, project_id: str, *, cancel: threading.Event,
         return outcome("failed", title="项目目录不可用，没有运行", reason=directory["reason"], code="invalid")
     mark = mark_busy(store, project_id)
     if project_is_busy(mark):
-        return outcome("failed", title="正在分析或运行测试，这次没有运行", reason="这个项目正在分析或运行测试，等它结束再运行",
-                       code="busy")
+        return outcome("failed", title="正在分析或运行测试，这次没有运行", reason=mark["reason"], code="busy")
     fresh = check_graph_freshness(store, found["project"], mark)
     analysis_id = fresh["analysis_id"]
     if graph_is_outdated(fresh):
@@ -631,6 +745,7 @@ def run_project_tests(store: Store, project_id: str, *, cancel: threading.Event,
             record = describe_run_without_records(ran, checked, prepared, mark)
         else:
             record = summarize_run(prepared, ran, checked, mark)
+    record = note_line_prints(found["project"]["root"], prepared, record, mark)
     remove_run_files(prepared)
     try:
         run_id = save_run(store, found["project"], prepared, record, mark)
@@ -646,3 +761,90 @@ def run_project_tests(store: Store, project_id: str, *, cancel: threading.Event,
         return outcome("failed", title="测试没有跑完，已记下这次运行", reason=ran["reason"], code=ran["status"],
                        run_id=run_id)
     return outcome("ok", title="测试已运行并核对", run_id=run_id, status=record["status"])
+
+
+@workflow(name="run_cli_tests", title="命令行跑测试并记下来", group="项目管理")
+def run_cli_tests(store: Store, project_id: str, command: str, cwd: str, *, cancel: threading.Event, echo: BinaryIO,
+                  analyzer: Analyzer | None = None) -> dict:
+    """pystepmap test：取项目 → 标记正在忙（和平台同一把锁，一直拿到存好；拿不到就不跑，由调用的一方不记录地照跑）
+    → 留话说是命令行在跑 → 图过期就先重新分析并保存 → 命令挡住了记录插件就不跑 → 准备临时文件 → 在调用的人的当前
+    目录里跑他给的命令（输出转给终端、不限时、不关 pytest 的缓存）→ 记录插件没挂上就不记 → 读记录、核对、汇总（同平台）
+    → 记下走过的线的指纹 → 看这次是不是全量 → 删临时文件 → 存这次运行（via cli）、清理旧的运行 → 删掉留的话、取消标记。
+    出口：ok 带 run_id、exit_code、status、full（是不是记成了全量）、analysis_id；没跑命令的 failed（code：not_found、
+    busy、分析失败的 code、storage、hides_plugin、prepare）由调用的一方照跑命令；plugin_import 带 exit_code，由调用的
+    一方不带插件重跑；跑完了但没存下的 storage / not_found 带 exit_code。cancel：置位时结束测试命令（Ctrl+C）。"""
+    found = load_project(store, project_id)
+    if project_is_missing(found):
+        return outcome("failed", title="项目不存在", reason=found["reason"], code="not_found")
+    mark = mark_busy(store, project_id)
+    if project_is_busy(mark):
+        return outcome("failed", title="正在分析或运行测试，这次不记录", reason="平台或 MCP 正在分析或跑这个项目的测试",
+                       code="busy")
+    say_cli_is_running(store, project_id, mark)
+    fresh = check_graph_freshness(store, found["project"], mark)
+    analysis_id = fresh["analysis_id"]
+    if graph_is_outdated(fresh):
+        result = run_analysis(store, found["project"]["root"], found["project"]["config"], analyzer, mark)
+        if analysis_failed(result):
+            stop_saying_cli_is_running(store, project_id)
+            unmark_busy(mark)
+            return outcome("failed", title="运行前的分析失败，这次不记录", reason=result["reason"], code=result["code"])
+        compared = compare_with_previous(store, project_id, result, mark)
+        try:
+            analysis_id = save_analysis(store, project_id, result, found["project"]["config"], compared, mark)
+        except ProjectMissingError as e:
+            stop_saying_cli_is_running(store, project_id)
+            unmark_busy(mark)
+            return outcome("failed", title="项目在运行前的分析期间被删除了", reason=str(e), code="not_found")
+        except StoreError as e:
+            stop_saying_cli_is_running(store, project_id)
+            unmark_busy(mark)
+            return outcome("failed", title="保存运行前的分析失败，这次不记录", reason=str(e), code="storage")
+        prune_old_analyses(store, project_id, mark)
+    if command_hides_plugin(command):
+        stop_saying_cli_is_running(store, project_id)
+        unmark_busy(mark)
+        return outcome("failed", title="命令挡住了记录插件，这次不记录", reason="命令里给 PYTHONPATH 赋了值、没接上原来的",
+                       code="hides_plugin")
+    prepared = prepare_run(store, analysis_id, mark, ALL_TESTS)
+    if preparation_failed(prepared):
+        stop_saying_cli_is_running(store, project_id)
+        unmark_busy(mark)
+        return outcome("failed", title="准备运行失败，这次不记录", reason=prepared["reason"], code="prepare")
+    target = {**found["project"], "root": cwd, "test_command": command}
+    ran = run_test_command(store, target, prepared, cancel, math.inf, mark, echo=echo, keep_caches=True, quiet=True)
+    if plugin_failed_to_load(ran):
+        remove_run_files(prepared)
+        stop_saying_cli_is_running(store, project_id)
+        unmark_busy(mark)
+        return outcome("failed", title="记录插件没挂上，这次不记录", reason="pytest 导入记录插件失败",
+                       code="plugin_import", exit_code=ran["exit_code"])
+    if command_did_not_finish(ran):
+        record = describe_unfinished_run(ran, prepared, mark)
+    else:
+        checked = read_and_verify(store, project_id, prepared, ran, mark)
+        if records_unreadable(checked):
+            record = describe_unreadable_records(ran, checked, prepared, mark)
+        elif nothing_recorded(checked):
+            record = describe_run_without_records(ran, checked, prepared, mark)
+        else:
+            record = summarize_run(prepared, ran, checked, mark)
+    record = note_line_prints(found["project"]["root"], prepared, record, mark)
+    prepared = decide_cli_scope(prepared, ran, record, mark)
+    remove_run_files(prepared)
+    try:
+        run_id = save_run(store, target, prepared, record, mark, via="cli")
+    except ProjectMissingError as e:
+        stop_saying_cli_is_running(store, project_id)
+        unmark_busy(mark)
+        return outcome("failed", title="项目在运行测试期间被删除了", reason=str(e), code="not_found",
+                       exit_code=ran["exit_code"])
+    except StoreError as e:
+        stop_saying_cli_is_running(store, project_id)
+        unmark_busy(mark)
+        return outcome("failed", title="保存运行结果失败", reason=str(e), code="storage", exit_code=ran["exit_code"])
+    prune_old_runs(store, project_id, mark)
+    stop_saying_cli_is_running(store, project_id)
+    unmark_busy(mark)
+    return outcome("ok", title="测试已运行并记下", run_id=run_id, exit_code=ran["exit_code"], status=record["status"],
+                   full=prepared["scope"] is None, analysis_id=analysis_id)

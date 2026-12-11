@@ -78,7 +78,9 @@ def test_add_and_list_projects(client, transfer, home):
     assert a["engine_version"] == ENGINE_VERSION and a["summary"]["lines"] == 1 and a["graph_size"] > 1000
     assert set(a) == {"id", "created_at", "engine_version", "summary", "graph_size", "base_id", "has_diff"}
     assert a["base_id"] is None and a["has_diff"] is False  # 第一次分析：没有可比的
-    assert set(transfer) == {"id", "name", "root", "created_at", "updated_at", "analyzing", "analysis", "mcp_tests"}
+    assert set(transfer) == {"id", "name", "root", "created_at", "updated_at", "analyzing", "busy_with", "analysis",
+                             "mcp_tests"}
+    assert transfer["busy_with"] is None
     assert transfer["mcp_tests"] is False
     assert client.get("/api/projects").json() == [transfer]
     assert client.get(f"/api/projects/{transfer['id']}").json() == transfer
@@ -487,7 +489,7 @@ def test_status(client, orders):
     clean = {"checked": True, "stale": False, "changed": [], "added": [], "removed": [], "unreadable": [], "lines": [],
              "total": {"changed": 0, "added": 0, "removed": 0, "unreadable": 0}}
     assert client.get(url).json() == {"analysis_id": aid, "analyzing": False, "stale": clean, "base_id": None,
-                                      "has_diff": False, "run": None, "running": False}
+                                      "has_diff": False, "run": None, "running": False, "busy_with": None}
     (root / "orders.py").write_text(ORDERS + "\n# 改了\n", encoding="utf-8")
     (root / "new.py").write_text("y = 2\n", encoding="utf-8")
     stale = client.get(url).json()["stale"]
@@ -956,7 +958,9 @@ def test_progress_while_the_tests_run(client, example, tmp_path, monkeypatch):
         wait_until(lambda: (tmp_path / "gate.reached").exists(), within=60)
         wait_until(lambda: (client.get(runs).json()["running"] or {}).get("progress", {}).get("done") == 9, within=10)
         running = client.get(runs, params={"live_line": line}).json()["running"]
-        assert running["phase"] == "testing" and {"started_at", "seconds", "phase", "progress", "scope"} == set(running)
+        assert running["phase"] == "testing" and {"started_at", "seconds", "phase", "progress", "scope",
+                                                     "testing_seconds"} == set(running)
+        assert 0 <= running["testing_seconds"] <= running["seconds"]
         assert running["scope"] is None  # 全部测试
         p = running["progress"]
         assert (p["collected"], p["done"], p["passed"], p["failed"], p["skipped"], p["errors"]) == (10, 9, 9, 0, 0, 0)
@@ -1335,7 +1339,7 @@ def test_requirements_endpoint_lists_them_with_comparison_and_a_design_graph(cli
     assert (r["id"], r["title"], r["status"], r["line"], r["errors"]) == ("R001", "账户转账", "已确认", "账户转账", [])
     assert r["comparison"]["matches"] is True and r["comparison"]["differences"] == [] and r["reachable_status"] == "已实现"
     assert r["text"] == (example["root"] / r["file"]).read_text(encoding="utf-8") and r["text"].startswith("# 账户转账")
-    assert r["comparison"]["line_sid"] == "line:transfer_workflow.py::TransferWorkflow.run" and d["run"] is None
+    assert r["comparison"]["line_sid"] == "line:transfer_workflow.py::TransferWorkflow.run" and d["basis"] is None
     assert {o["covered"] for o in r["comparison"]["outcomes"]} == {"unknown"} and len(r["comparison"]["outcomes"]) == 7
     fn = d["graph"]["functions"][r["design_line"]]
     assert [ln["id"] for ln in d["graph"]["lines"]] == [r["design_line"]] and fn["nodes"][0]["type"] == "start"
@@ -1469,3 +1473,103 @@ def test_marking_changes_as_seen_leaves_a_review_record(client, orders):
     error_of(client.get(f"{base}/reviews/999/graph"), 404)
     error_of(client.get(f"{base}/reviews/999"), 404)
     error_of(client.get("/api/projects/nope/reviews"), 404)
+
+
+# ---------- 合起来看的测试情况 ----------
+
+def two_lines_example(client, tmp_path) -> dict:
+    """转账示例的副本加"算手续费"那条线（extra.py）和只测"手续费正常"的 tests/test_extra.py，已添加。"""
+    from test_merged import EXTRA, EXTRA_TEST
+
+    root = tmp_path / "work" / "two"
+    shutil.copytree(TRANSFER, root, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+    (root / "extra.py").write_text(EXTRA, encoding="utf-8")
+    (root / "tests" / "test_extra.py").write_text(EXTRA_TEST, encoding="utf-8")
+    r = client.post("/api/projects", json={"root": str(root)})
+    assert r.status_code == 201, r.text
+    return {"root": root, "id": r.json()["id"]}
+
+
+def run_only(client, pid: str, path: str, *, cli: bool = False) -> int:
+    """在平台上跑一次只跑 path 的测试（全量运行）；cli 时把它改成命令行的部分运行。返回运行 id。"""
+    set_command(client, pid, f"{shlex.quote(sys.executable)} -m pytest {path} -q -p no:cacheprovider")
+    assert client.post(f"/api/projects/{pid}/runs", json={}).status_code == 202
+    rid = wait_for_run(client, pid)["runs"][0]["id"]
+    if cli:
+        with sqlite3.connect(client.app.state.store.path) as con:
+            con.execute("UPDATE runs SET scope_json = ? WHERE id = ?", (json.dumps({"kind": "cli"}), rid))
+    return rid
+
+
+FEE = "line:extra.py::quote_fee"
+LINE_OF_TRANSFER = "line:transfer_workflow.py::TransferWorkflow.run"
+
+
+def test_test_state_endpoint(client, tmp_path):
+    """每条功能线合起来看的测试情况：还没有运行时都是 none、basis 为 null；全量只跑了转账的测试之后转账那条 ok。"""
+    two = two_lines_example(client, tmp_path)
+    url = f"/api/projects/{two['id']}/test-state"
+    d = client.get(url).json()
+    assert d["basis"] is None and d["base_run"] is None and d["partial_runs"] == 0
+    assert d["lines"][FEE] == {"state": "none", "last_run": None, "missed": 0}
+    rid = run_only(client, two["id"], "tests/test_transfer.py")
+    d = client.get(url).json()
+    assert d["basis"].startswith(f"全量 #{rid}（") and d["base_run"] == rid and d["partial_runs"] == 0
+    assert d["lines"][FEE]["state"] == "none" and d["lines"][LINE_OF_TRANSFER] == {"state": "ok", "last_run": rid,
+                                                                                   "missed": 1}
+    run_only(client, two["id"], "tests/test_extra.py", cli=True)
+    d = client.get(url).json()
+    assert d["partial_runs"] == 1 and d["lines"][FEE]["state"] == "ok" and d["basis"].endswith("+ 之后 1 次部分运行")
+    error_of(client.get("/api/projects/nope/test-state"), 404)
+
+
+def test_uncovered_of_a_partial_run_hides_what_others_covered(client, tmp_path):
+    """命令行的部分运行：没执行到的转账函数不再整片列成"没走到"，只留合起来也没走到的，另说有几个由别的运行走到。"""
+    two = two_lines_example(client, tmp_path)
+    full = run_only(client, two["id"], "tests/test_transfer.py")
+    partial = run_only(client, two["id"], "tests/test_extra.py", cli=True)
+    base = f"/api/projects/{two['id']}/runs"
+    d = client.get(f"{base}/{partial}/uncovered").json()
+    titles = [o["title"] for o in d["outcomes"] if not o["uncertain"]]
+    assert "超过单笔限额，已拒绝" in titles and "手续费较高" in titles and "转账完成" not in titles
+    assert d["elsewhere"] > 0 and d["stale"] is False
+    d = client.get(f"{base}/{partial}/uncovered", params={"line": FEE}).json()  # 命令行的部分运行：任何线都能问
+    assert [o["title"] for o in d["outcomes"]] == ["手续费较高"] and d["elsewhere"] == 0
+    d = client.get(f"{base}/{full}/uncovered").json()
+    assert d["elsewhere"] == 0 and "手续费较高" in [o["title"] for o in d["outcomes"]]  # 全量照旧
+
+
+def test_requirements_coverage_uses_the_merged_view(client, tmp_path):
+    """需求的结局覆盖按合起来看：全量只跑了 extra，转账的测试在之后的命令行部分运行里跑过。"""
+    two = two_lines_example(client, tmp_path)
+    run_only(client, two["id"], "tests/test_extra.py")
+    run_only(client, two["id"], "tests/test_transfer.py", cli=True)
+    d = client.get(f"/api/projects/{two['id']}/requirements").json()
+    [r] = [r for r in d["requirements"] if r["id"] == "R001"]
+    state = {o["title"]: o["covered"] for o in r["comparison"]["outcomes"]}
+    assert state["超过单笔限额，已拒绝"] == "uncovered" and state["转账完成"] == "covered"
+    assert d["basis"].endswith("+ 之后 1 次部分运行")
+
+
+def test_busy_with_cli(client, example, home):
+    """命令行拿着项目的锁（留了 holder 文件）：busy_with 是 cli_tests，analyzing 为 false，平台上点运行说命令行在跑；
+    放锁后都没有。"""
+    from pystepmap_server import locks
+
+    pid = example["id"]
+    set_command(client, pid, "echo done")
+    fd = locks.try_lock_project(home, pid)
+    locks.write_holder(home, pid, "cli_tests")
+    try:
+        p = client.get(f"/api/projects/{pid}").json()
+        assert p["busy_with"] == "cli_tests" and p["analyzing"] is False
+        s = client.get(f"/api/projects/{pid}/status").json()
+        assert s["busy_with"] == "cli_tests" and s["analyzing"] is False
+        # 平台上点运行：正在忙，说清是命令行在跑（Review Focus 4）
+        r = client.post(f"/api/projects/{pid}/runs", json={})
+        assert r.json()["code"] == "busy" and "命令行正在跑这个项目的测试" in error_of(r, 409)
+    finally:
+        locks.clear_holder(home, pid)
+        locks.unlock_project(fd)
+    p = client.get(f"/api/projects/{pid}").json()
+    assert p["busy_with"] is None and p["analyzing"] is False

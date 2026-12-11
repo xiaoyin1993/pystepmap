@@ -8,12 +8,17 @@
 try_lock_project 返回 -1，project_locked 总是 False（那里只有进程内的互斥）。数据目录所在的文件系统不支持 flock
 （某些网络盘：ENOTSUP、ENOLCK 等）时一样：加锁返回 -1、查询算没人拿着，不抛错（列项目的接口不能因此失败）。
 
+谁拿着锁：命令行 pystepmap test 拿锁时在锁文件旁留一个 <项目 id>.holder（JSON {"pid", "what"}，0600），放锁时删掉；
+平台据此把"正在分析"说成"命令行正在跑这个项目的测试"。holder 只在锁被拿着、写它的进程还活着时算数（进程被杀掉留下的
+文件不算）。
+
 project_locked 查询时会短暂拿一下共享锁；正好撞上的 try_lock_project 等一小会儿（最多 _RETRY_SECONDS）再试，不把这
 一瞬当成"正在分析"。这里不是流程代码，不加 pystepkit 标记。
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -137,3 +142,46 @@ def project_locked(home: Path, project_id: str) -> bool:
     finally:
         os.close(fd)  # 拿到的共享锁随之释放
     return False
+
+
+def _holder_path(home: Path, project_id: str) -> Path:
+    return lock_path(home, project_id).with_suffix(".holder")
+
+
+def write_holder(home: Path, project_id: str, what: str) -> None:
+    """拿着项目的锁时记下在做什么（what，如 "cli_tests"）和本进程的 pid。写不了时抛 OSError。"""
+    path = _holder_path(home, project_id)
+    private_dir(path.parent)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        if os.name == "posix":
+            os.fchmod(f.fileno(), 0o600)
+        json.dump({"pid": os.getpid(), "what": what}, f)
+
+
+def clear_holder(home: Path, project_id: str) -> None:
+    """放锁之前删掉 holder 文件；没有、删不了时什么都不做。"""
+    try:
+        _holder_path(home, project_id).unlink()
+    except OSError:
+        pass
+
+
+def holder(home: Path, project_id: str) -> str | None:
+    """拿着这个项目的锁的是谁（write_holder 写的 what）：锁被拿着、文件在、写它的进程还活着时返回 what，否则 None。"""
+    try:
+        data = json.loads(_holder_path(home, project_id).read_text(encoding="utf-8"))
+        pid, what = int(data["pid"]), data["what"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(what, str) or not project_locked(home, project_id):
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:  # 别的用户的进程：在
+        pass
+    except OSError:
+        return None
+    return what
