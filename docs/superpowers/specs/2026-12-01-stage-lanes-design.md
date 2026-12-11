@@ -3,7 +3,7 @@
 日期：2026-12-01。状态：等主人确认。
 
 样图（主人已确认观感）：`.superpowers/brainstorm/87583-1796118751/content/lanes-transfer.html`，用浏览器直接打开就能看。
-参考的项目：`/Users/xiaoyin/Desktop/daily_stock_analysis/apps/dsa-web/src/components/run-flow/RunFlowGraph.tsx`。
+参考的项目：daily_stock_analysis 的 `apps/dsa-web/src/components/run-flow/RunFlowGraph.tsx`。
 
 ## 1. 意图
 

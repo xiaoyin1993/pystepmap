@@ -466,11 +466,11 @@ Expected: 全部 PASS
 
 ### Task 8: cube 跟上（先问主人）
 
-**Files（在 `/Users/xiaoyin/Desktop/project/cube`）:**
+**Files（在 cube 项目的目录里）:**
 - Modify: `openspec/config.yaml` 第 78 行（design 规则）末尾加删除块那一句
 - 重装：`.claude/skills/flow-style/`
 
-- [ ] **Step 1: 问主人**：要在 cube 里做两件事——config.yaml 第 78 行末尾加删除块那一句；运行 `uv run pystepmap kit install /Users/xiaoyin/Desktop/project/cube --local-settings --no-mcp --pre-commit`（先不带 `--yes` 看它列出要写什么，参数照 `.claude/pystepmap-kit.json` 里记的：hook 写在 settings.local.json、mcp 不是自己装的、装过 pre-commit）。主人点头才做，不提交。
+- [ ] **Step 1: 问主人**：要在 cube 里做两件事——config.yaml 第 78 行末尾加删除块那一句；运行 `uv run pystepmap kit install <cube 项目的目录> --local-settings --no-mcp --pre-commit`（先不带 `--yes` 看它列出要写什么，参数照 `.claude/pystepmap-kit.json` 里记的：hook 写在 settings.local.json、mcp 不是自己装的、装过 pre-commit）。主人点头才做，不提交。
 
 - [ ] **Step 2: 核对**
 
