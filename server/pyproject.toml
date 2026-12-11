@@ -1,13 +1,13 @@
 [project]
 # 发布名是 pystepmap：pip install pystepmap 装上全部（分析引擎、命令行、平台、MCP 服务、标记包）
 name = "pystepmap"
-version = "0.1.0"
+version = "0.2.0"
 description = "把 Python 后端静态分析成业务流程图：本机平台、命令行和给 Claude Code 用的 MCP 服务"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
-    "pystepmap-core==0.1.0",  # 和引擎一起发版，版本号一致
+    "pystepmap-core==0.2.0",  # 和引擎一起发版，版本号一致
     "pystepkit>=0.1.0",
     "fastapi",
     "uvicorn",
