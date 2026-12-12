@@ -1,6 +1,6 @@
 [project]
 name = "pystepmap-core"
-version = "0.2.0"
+version = "0.2.1"
 description = "pystepmap 的分析引擎和命令行：把 Python 后端代码静态分析成业务流程图（只用标准库）"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -566,12 +566,12 @@ crypto = [
 
 [[package]]
 name = "pystepkit"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "kit/pystepkit" }
 
 [[package]]
 name = "pystepmap"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "server" }
 dependencies = [
     { name = "fastapi" },
@@ -600,7 +600,7 @@ dev = [{ name = "httpx2" }]
 
 [[package]]
 name = "pystepmap-core"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "core" }
 
 [[package]]
