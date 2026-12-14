@@ -29,7 +29,7 @@
 ## Review Focus
 
 1. **归档目录是 `git mv` 从 `openspec/changes/<名>` 搬进来的**：git 默认的改名识别会把它记成 R 而不是 A，第一次提交时间就丢了。必须 `--no-renames`。→ 任务 2 的 git 测试里有一个"先提交在 changes/ 下、再 git mv 进 archive/ 再提交"的用例。
-2. **项目目录是 git 仓库的子目录**（cube 不是，但别的项目可能是）：`git log --name-only` 默认给的是相对仓库根的路径。必须 `--relative` 且 `cwd=root`。→ 任务 2 加一个"项目在仓库的子目录里"的用例。
+2. **项目目录是 git 仓库的子目录**（手头试的那个项目不是，但别的项目可能是）：`git log --name-only` 默认给的是相对仓库根的路径。必须 `--relative` 且 `cwd=root`。→ 任务 2 加一个"项目在仓库的子目录里"的用例。
 3. **后来那一版 flow 块读不懂**：仍然算"改过"，`later.differences` 为空、`notes` 写"那一版读不懂，比不了"，界面不崩。→ 任务 2。
 4. **旧版后端（没有 `later`、`deletes` 这些键）**：前端补成 `null` / `false` / `[]`，照现在的样子显示。→ 任务 5。
 5. **删除块所在的需求点开后画布**：没有设计图（`design_line` 为 null），不能落进"这条需求读不懂"的提示。→ 任务 5（`reqCanvasNote` 的测试），任务 6 接上。
@@ -414,11 +414,11 @@ Expected: PASS
 Run: `cd web && npx vitest run && npm run build`
 Expected: 测试全 PASS，build 成功（`vue-tsc` 无报错）
 
-- [ ] **Step 4: 在 cube 上看真实界面**
+- [ ] **Step 4: 在一个真实项目上看界面**
 
 用户的平台开在 `http://127.0.0.1:5179`，build 之后刷新就是新界面（`pystepmap serve` 读 `web/dist`）。用 `chrome-headless-shell --headless --virtual-time-budget=20000 --screenshot=<scratchpad>/x.png --window-size=1800,1100 '<地址>'` 截这三条，逐条对照 spec 第 7 节：
-- `http://127.0.0.1:5179/#/rjxkyc2d/req%3Aarchive%2F2026-12-10-service-keys%232`：结论"后来在 rework-service-keys（2026-12-10）里删掉了"，画布灰、没有红框，列表标灰色"已在 rework-service-keys 删除"
-- `http://127.0.0.1:5179/#/rjxkyc2d/req%3Aarchive%2F2026-12-10-service-keys`：结论"…里改过"，"后来的变化"列出"后来加了判断「建的人是成员？」""后来加了步骤「读取这个成员现在的分组」"，画布无标记
+- 需求 `archive/2026-12-10-service-keys#2`：结论"后来在 rework-service-keys（2026-12-10）里删掉了"，画布灰、没有红框，列表标灰色"已在 rework-service-keys 删除"
+- 需求 `archive/2026-12-10-service-keys`：结论"…里改过"，"后来的变化"列出"后来加了判断「建的人是成员？」""后来加了步骤「读取这个成员现在的分组」"，画布无标记
 - 添加成员的最新一版（`list_requirements` 里找编号）：琥珀色，结论带 `ARCHIVED_DRIFT`
 
 ---
@@ -447,7 +447,7 @@ Expected: FAIL
 
 - [ ] **Step 3: 改文字**
 
-- `flow-rules.yaml` design 第一条：照 cube `openspec/config.yaml` 第 78 行（提交 245851f）的口径重写开头（"只要改了带 pystepkit 标记的流程代码……哪怕走向不变、只是某个步骤读写的内容或标题变了，就把受影响的每条功能线改完之后的整条流程各写成一个 flow 代码块……只有一步的功能线也写……完全没碰流程代码的不写"），末尾加"删掉一条功能线时，写一个只有两行的 flow 块：第一行「功能线：<标题>」，第二行「删除」"。命令写法仍用本仓库现有的（`uv run pystepmap …`），不照抄 cube 的 MCP 写法。
+- `flow-rules.yaml` design 第一条：照那个项目 `openspec/config.yaml` 里 design 规则已经在用的口径重写开头（"只要改了带 pystepkit 标记的流程代码……哪怕走向不变、只是某个步骤读写的内容或标题变了，就把受影响的每条功能线改完之后的整条流程各写成一个 flow 代码块……只有一步的功能线也写……完全没碰流程代码的不写"），末尾加"删掉一条功能线时，写一个只有两行的 flow 块：第一行「功能线：<标题>」，第二行「删除」"。命令写法仍用本仓库现有的（`uv run pystepmap …`），不照抄那个项目的 MCP 写法。
 - `requirements.md`：第 2 条加删除块的写法和"动了流程代码就整条重画"；第 4 条末尾"（当时的设计：之后代码再改、和它不一致不算问题）"换成"被后来的变更改过、删掉的会写明是哪个变更；每条线最新的一版和现在的代码对照"。
 - `docs/platform.md`：同第 4 条的意思，加删除块的写法和"同一天归档、分不清先后时怎么说"。
 - 改完跑 `kit/tests/test_skill.py`（`SKILL_SUBS` 要求某些原文还在）。
@@ -464,14 +464,14 @@ Expected: 全部 PASS
 
 ---
 
-### Task 8: cube 跟上（先问主人）
+### Task 8: 那个项目跟上（先问主人）
 
-**Files（在 cube 项目的目录里）:**
-- Modify: `openspec/config.yaml` 第 78 行（design 规则）末尾加删除块那一句
+**Files（在那个项目的目录里）:**
+- Modify: `openspec/config.yaml` 的 design 规则末尾加删除块那一句
 - 重装：`.claude/skills/flow-style/`
 
-- [ ] **Step 1: 问主人**：要在 cube 里做两件事——config.yaml 第 78 行末尾加删除块那一句；运行 `uv run pystepmap kit install <cube 项目的目录> --local-settings --no-mcp --pre-commit`（先不带 `--yes` 看它列出要写什么，参数照 `.claude/pystepmap-kit.json` 里记的：hook 写在 settings.local.json、mcp 不是自己装的、装过 pre-commit）。主人点头才做，不提交。
+- [ ] **Step 1: 问主人**：要在那个项目里做两件事——config.yaml 的 design 规则末尾加删除块那一句；运行 `uv run pystepmap kit install <那个项目的目录> --local-settings --no-mcp --pre-commit`（先不带 `--yes` 看它列出要写什么，参数照 `.claude/pystepmap-kit.json` 里记的：hook 写在 settings.local.json、mcp 不是自己装的、装过 pre-commit）。主人点头才做，不提交。
 
 - [ ] **Step 2: 核对**
 
-`get_requirement`（MCP，project=cube）读 `archive/2026-12-10-service-keys#2`、`archive/2026-12-10-service-keys`，结果和任务 6 第 4 步的截图一致；`list_requirements` 里已归档那一组的标题是新的那句。
+`get_requirement`（MCP，project=<那个项目>）读 `archive/2026-12-10-service-keys#2`、`archive/2026-12-10-service-keys`，结果和任务 6 第 4 步的截图一致；`list_requirements` 里已归档那一组的标题是新的那句。
