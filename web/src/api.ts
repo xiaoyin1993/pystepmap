@@ -323,6 +323,20 @@ export interface RunInfo {
    * 一条线）。终端里整套跑完的那次是 full，summary.via 为 'cli'
    */
   kind: 'full' | 'line' | 'cli'
+  /** 有失败的、没跑成的运行后来怎么样了（别的运行、旧版后端为 null） */
+  after: RunAfter | null
+}
+
+/**
+ * 一次运行后来怎么样了：fixed——失败的测试到 #by 都过了；ran——没跑成的后来 #by 跑成了；open——还有 open_count 个测试没过
+ * （open 最多列 20 个；没跑成、后来也没跑成的 open 为空、open_count 为 0）
+ */
+export type RunAfter = { state: 'fixed' | 'ran'; by: number } | { state: 'open'; open: string[]; open_count: number }
+
+/** 现在还没过的测试：每个记最近一次失败的运行（最多 50 个），count 是总数 */
+export interface StillFailing {
+  tests: { test: string; run: number }[]
+  count: number
 }
 
 /**
@@ -395,6 +409,8 @@ export interface RunsResult {
   /** 新的在前，最多 5 次 */
   runs: RunInfo[]
   last_failure: RunFailure | null
+  /** 旧版后端没有时为空 */
+  still_failing: StillFailing
 }
 
 /**
@@ -627,10 +643,38 @@ export interface ReqVersion {
   change: string
   /** 文字里的写法：rework-service-keys（2026-12-10） */
   label: string
-  kind: 'changed' | 'deleted'
+  kind: 'changed' | 'deleted' | 'renamed'
   /** 点过去看的那条需求的编号；没有时 null */
   id: string | null
   file: string
+  /** renamed：新名字；别的、旧版后端为空 */
+  to: string
+  /** 从变更的正文认出来的（改名、删除）：原句；别的、旧版后端为空 */
+  evidence: string
+}
+
+/** 一条功能线整条变化里的一步 */
+export interface ReqStep {
+  change: string
+  label: string
+  kind: 'first' | 'changed' | 'renamed' | 'deleted'
+  /** 这一步之后功能线的标题（改名的是新名字） */
+  title: string
+  /** 那一版需求的编号；没有时 null */
+  id: string | null
+  file: string
+  /** 和前一步的设计比 */
+  differences: { kind: string; text: string }[]
+  /** 从正文认出来的原句 */
+  evidence: string
+  /** 就是这一版 */
+  current: boolean
+}
+
+/** 整条变化最后一版在现在的代码里：标题、功能线（没找到时 null） */
+export interface ReqNow {
+  title: string
+  line_sid: string | null
 }
 
 export interface ReqLater {
@@ -669,6 +713,10 @@ export interface Requirement {
   unordered: string[]
   /** 已归档的最新一版：进行中的变更里也写了这条线的变更名 */
   also_changing: string[]
+  /** 已归档、specs/ 的：这条线从第一版到最后的整条变化（少于两步、旧版后端为空） */
+  history: ReqStep[]
+  /** 整条变化的最后一版和现在的代码对照的结果；没有整条变化、最后一步是删掉时为 null */
+  now: ReqNow | null
   /** 它在设计图里的功能线 id（= 函数 key）；读不懂时为 null */
   design_line: string | null
   comparison: ReqComparison | null
@@ -1009,7 +1057,25 @@ function parseRun(v: unknown): RunInfo {
     summary: parseRunSummary(r.summary),
     scope,
     kind: scope !== null ? 'line' : isObject(r.scope) && r.scope.kind === 'cli' ? 'cli' : 'full',
+    after: parseRunAfter(r.after),
   }
+}
+
+/** 运行的 after：认不出的形状当作没有（null） */
+function parseRunAfter(v: unknown): RunAfter | null {
+  if (!isObject(v)) return null
+  if ((v.state === 'fixed' || v.state === 'ran') && typeof v.by === 'number' && Number.isFinite(v.by)) return { state: v.state, by: v.by }
+  if (v.state === 'open') return { state: 'open', open: strs(v.open), open_count: count(v.open_count) }
+  return null
+}
+
+function parseStillFailing(v: unknown): StillFailing {
+  const d = obj(v)
+  const tests = arr(d.tests)
+    .filter(isObject)
+    .filter((x) => typeof x.test === 'string' && x.test && typeof x.run === 'number')
+    .map((x) => ({ test: x.test as string, run: x.run as number }))
+  return { tests, count: count(d.count) }
 }
 
 /** 运行的 scope：没有、不是对象、没有 line 时当作全量运行（null） */
@@ -1067,7 +1133,7 @@ function parseRuns(v: unknown): RunsResult {
     : null
   const f = d.last_failure
   const lastFailure = isObject(f) ? { title: str(f.title), reason: str(f.reason), code: str(f.code), at: str(f.at) } : null
-  return { running, runs: arr(d.runs).map(parseRun), last_failure: lastFailure }
+  return { running, runs: arr(d.runs).map(parseRun), last_failure: lastFailure, still_failing: parseStillFailing(d.still_failing) }
 }
 
 function parseRunDetail(v: unknown): RunDetail {
@@ -1179,10 +1245,34 @@ function parseReqVersion(v: unknown): ReqVersion | null {
   return {
     change: str(v.change),
     label: str(v.label, str(v.change)),
-    kind: v.kind === 'deleted' ? 'deleted' : 'changed',
+    kind: v.kind === 'deleted' || v.kind === 'renamed' ? v.kind : 'changed',
     id: typeof v.id === 'string' && v.id ? v.id : null,
     file: str(v.file),
+    to: str(v.to),
+    evidence: str(v.evidence),
   }
+}
+
+const STEP_KINDS: readonly ReqStep['kind'][] = ['first', 'changed', 'renamed', 'deleted']
+
+function parseReqStep(v: unknown): ReqStep {
+  const s = obj(v)
+  return {
+    change: str(s.change),
+    label: str(s.label, str(s.change)),
+    kind: STEP_KINDS.includes(s.kind as ReqStep['kind']) ? (s.kind as ReqStep['kind']) : 'changed',
+    title: str(s.title),
+    id: typeof s.id === 'string' && s.id ? s.id : null,
+    file: str(s.file),
+    differences: arr(s.differences).map((d) => ({ kind: str(obj(d).kind), text: str(obj(d).text) })),
+    evidence: str(s.evidence),
+    current: s.current === true,
+  }
+}
+
+function parseReqNow(v: unknown): ReqNow | null {
+  if (!isObject(v)) return null
+  return { title: str(v.title), line_sid: typeof v.line_sid === 'string' && v.line_sid ? v.line_sid : null }
 }
 
 function parseReqLater(v: unknown): ReqLater | null {
@@ -1234,6 +1324,8 @@ function parseRequirement(v: unknown): Requirement {
     later: parseReqLater(r.later),
     unordered: strs(r.unordered),
     also_changing: strs(r.also_changing),
+    history: arr(r.history).map(parseReqStep),
+    now: parseReqNow(r.now),
     design_line: typeof r.design_line === 'string' && r.design_line ? r.design_line : null,
     comparison,
     reachable_status: str(r.reachable_status, status),

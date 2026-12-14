@@ -736,11 +736,34 @@ describe('测试运行', () => {
     expect(calls[0].url).toBe('/api/projects/p/runs')
     expect(r.running).toEqual({ ...running, progress: null, testing_seconds: null })
     expect(r.last_failure).toEqual(failure)
-    expect(r.runs[0]).toEqual({ ...RUN, kind: 'full', summary: { ...RUN.summary, via: '' } })
+    expect(r.runs[0]).toEqual({ ...RUN, kind: 'full', summary: { ...RUN.summary, via: '' }, after: null })
     expect(r.runs[1]).toMatchObject({ id: 2, status: 'weird', exit_code: null, paths_size: null, command: '' })
     expect(r.runs[1].summary).toMatchObject({ tests: 0, verify: null, coverage: null, mismatch_list: [], note: '' })
     const empty = await fakeFetch(() => json({ running: null, runs: [] })).api.listRuns('p')
-    expect(empty).toEqual({ running: null, runs: [], last_failure: null })
+    expect(empty).toEqual({ running: null, runs: [], last_failure: null, still_failing: { tests: [], count: 0 } })
+  })
+
+  it('列运行：每个运行后来怎么样了、现在还没过的测试；认不出的 after 当作没有', async () => {
+    const body = {
+      running: null,
+      runs: [
+        { ...RUN, id: 4, after: { state: 'fixed', by: 5 } },
+        { ...RUN, id: 3, after: { state: 'open', open: ['t::a', 7], open_count: 3 } },
+        { ...RUN, id: 2, after: { state: 'ran', by: 3 } },
+        { ...RUN, id: 1, after: { state: 'open' } },
+        { ...RUN, id: 0, after: { state: 'weird', by: 1 } },
+      ],
+      still_failing: { tests: [{ test: 't::a', run: 3 }, { test: 5 }], count: 3 },
+    }
+    const r = await fakeFetch(() => json(body)).api.listRuns('p')
+    expect(r.runs.map((x) => x.after)).toEqual([
+      { state: 'fixed', by: 5 },
+      { state: 'open', open: ['t::a'], open_count: 3 },
+      { state: 'ran', by: 3 },
+      { state: 'open', open: [], open_count: 0 },
+      null,
+    ])
+    expect(r.still_failing).toEqual({ tests: [{ test: 't::a', run: 3 }], count: 3 })
   })
 
   it('运行中的进度：GET …/runs?live_line=<功能线 sid> 时带上这条线；progress 按字段读，缺的补空值；旧版后端没有 progress 时为 null', async () => {
@@ -915,6 +938,27 @@ describe('需求', () => {
     expect(r.graph).toBeNull()
     expect(r.basis).toBe('全量 #4（12-10 14:03）')
     expect(await caught(fakeFetch(() => json({ graph: {} })).api.getRequirements('p'))).toMatchObject({ kind: 'format' })
+  })
+
+  it('整条变化、现在的代码、改名的新名字和原句；旧后端没有这些时补成空', async () => {
+    const step = { change: 'archive/2026-01-02-b', label: 'b（2026-01-02）', kind: 'renamed', title: '自动退款', id: 'archive/2026-01-02-b',
+      file: 'openspec/changes/archive/2026-01-02-b/proposal.md', differences: [{ kind: 'later_added', text: '后来加了步骤「通知」' }],
+      evidence: '「按金额自动退款」改名为「自动退款」', current: false }
+    const body = {
+      requirements: [
+        { id: 'archive/2026-01-01-a', later: { next: { change: 'archive/2026-01-02-b', kind: 'renamed', id: 'archive/2026-01-02-b', to: '自动退款', evidence: '原句' }, text: 't' },
+          history: [{ change: 'archive/2026-01-01-a', kind: 'first', title: '按金额自动退款', current: true }, step, { kind: '怪' }],
+          now: { title: '自动退款', line_sid: 'line:x' } },
+        { id: 'old', later: { next: { change: 'c', kind: 'changed' } } },
+      ],
+    }
+    const [a, old] = (await fakeFetch(() => json(body)).api.getRequirements('p')).requirements
+    expect(a.later!.next).toMatchObject({ kind: 'renamed', to: '自动退款', evidence: '原句' })
+    expect(a.history.map((s) => [s.kind, s.title, s.current])).toEqual([['first', '按金额自动退款', true], ['renamed', '自动退款', false], ['changed', '', false]])
+    expect(a.history[1]).toEqual({ ...step, kind: 'renamed' })
+    expect(a.history[0]).toMatchObject({ label: 'archive/2026-01-01-a', id: null, differences: [], evidence: '' })
+    expect(a.now).toEqual({ title: '自动退款', line_sid: 'line:x' })
+    expect([old.history, old.now, old.later!.next.to, old.later!.next.evidence]).toEqual([[], null, '', ''])
   })
 
   it('旧版后端没有这个接口：404"没有这个接口"（isMissingEndpoint）；还没有分析结果的 404 不算', async () => {

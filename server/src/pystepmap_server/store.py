@@ -1007,6 +1007,22 @@ class Store:
             return None
         return {**_run_meta(row), "tests": [] if row["tests_json"] is None else json.loads(row["tests_json"])}
 
+    def run_outcomes(self, project_id: str, run_ids: list[int]) -> dict[int, list[tuple[str, str]]]:
+        """这些运行每个测试的结果：运行 id → [(测试 id, 结果)]，一次查询。没有每个测试的结果（没跑完、旧的运行）的给 []；
+        不是这个项目的、不存在的运行不在结果里。"""
+        if not run_ids:
+            return {}
+        out: dict[int, list[tuple[str, str]]] = {}
+        with self._connect() as con:
+            for start in range(0, len(run_ids), 500):
+                part = run_ids[start:start + 500]
+                rows = con.execute(f"SELECT id, tests_json FROM runs WHERE project_id = ? AND id IN ({','.join('?' * len(part))})",
+                                   (project_id, *part)).fetchall()
+                for row in rows:
+                    tests = json.loads(row["tests_json"]) if row["tests_json"] else []
+                    out[int(row["id"])] = [(str(x.get("test", "")), str(x.get("outcome", ""))) for x in tests if isinstance(x, dict)]
+        return out
+
     def run_paths_gz(self, project_id: str, run_id: int) -> bytes | None:
         """存着的压缩运行路径，原样（接口直接带 Content-Encoding: gzip 发出去）。运行不存在、不是这个项目的、没有路径
         （没跑完）时 None。"""

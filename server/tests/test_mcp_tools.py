@@ -1159,6 +1159,28 @@ def test_project_status_ends_with_the_latest_run(example, store, tools):
     assert f"之后还有只跑功能线「账户转账」的运行 #{r['run_id']}" in section
 
 
+
+def test_project_status_names_the_tests_that_still_fail(example, store):
+    from pystepmap_server.store import NewRun
+
+    t, _root, pid = example
+    run_example(store, pid)
+
+    def add(status: str, outcomes: list[tuple[str, str]]) -> int:
+        return store.add_run(pid, NewRun(analysis_id=None, started_at="t0", finished_at="2026-12-14T01:00:00+00:00",
+                                         command="pytest tests/test_a.py", status=status, exit_code=1,
+                                         summary={"tests": len(outcomes)}, tests=[{"test": x, "outcome": o} for x, o in outcomes],
+                                         paths=None, scope={"kind": "cli"}))
+
+    failed = add("tests_failed", [("tests/test_a.py::test_x", "failed")])
+    section = t.project_status().split("## 测试运行", 1)[1]
+    assert f"现在还没过的测试 1 个：test_x（运行 #{failed}）" in section
+    many = add("tests_failed", [(f"tests/test_b.py::test_{i}", "failed") for i in range(6)])
+    section = t.project_status().split("## 测试运行", 1)[1]
+    assert (f"现在还没过的测试 7 个：test_0、test_1、test_2、test_3、test_4等 7 个（运行 #{many} 等 2 次）") in section
+    add("ok", [("tests/test_a.py::test_x", "passed"), *((f"tests/test_b.py::test_{i}", "passed") for i in range(6))])
+    assert "现在还没过的测试" not in t.project_status()
+
 def test_project_status_does_not_call_a_run_without_records_verified(example, store):
     t, _root, pid = example
     store.set_test_command(pid, "true")
@@ -1600,6 +1622,17 @@ def test_a_deletion_block_is_checked_by_get_requirement(example):
     assert "对照：功能线「没有的线」代码里已经没有了，删干净了。" in t.get_requirement(requirement="drop-transfer")
 
 
+
+def test_get_requirement_shows_the_line_history_in_one_line(example):
+    t, root, _ = example
+    flow = _shipped_flow(root)
+    _archive(root, "archive/2026-01-01-a", f"## 流程\n\n```flow\n功能线：按余额转账\n{flow}```\n")
+    _archive(root, "archive/2026-01-02-b", f"## 流程\n\n```flow\n功能线：账户转账\n{flow}```\n\n「按余额转账」改名为「账户转账」\n")
+    one = t.get_requirement(requirement="archive/2026-01-01-a")
+    assert "这条功能线的变化：a（2026-01-01，这一版）→ b（2026-01-02，改名为「账户转账」）" in one
+    assert "后来：后来在 b（2026-01-02）里改名为「账户转账」" in one
+    assert "注意：是按 b（2026-01-02）的正文认出来的：「「按余额转账」改名为「账户转账」」" in one
+
 def test_openspec_instructions_say_how_to_delete_a_line_and_to_redraw_when_the_flow_or_titles_change():
     from pystepmap_server.mcp_server import _OPENSPEC_REQUIREMENTS
 
@@ -1610,6 +1643,8 @@ def test_openspec_instructions_say_how_to_delete_a_line_and_to_redraw_when_the_f
     skill = (REPO / ".claude" / "skills" / "flow-style" / "requirements.md").read_text(encoding="utf-8")
     for text in (rules, skill):
         assert "走向或节点标题变了" in text and "只改了某个步骤的内容" not in text
+    for text in (mcp_tools.OPENSPEC_HOW, rules, skill):
+        assert "「旧标题」改名为「新标题」" in text
 
 
 def test_instructions_do_not_send_the_ai_to_diff_flows_after_every_analysis():

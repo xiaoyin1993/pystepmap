@@ -26,6 +26,10 @@ import {
   runMarks,
   runNodeClasses,
   runResultText,
+  followupDetail,
+  followupTag,
+  followupText,
+  stillFailingHead,
   runScopeView,
   runScopeTip,
   runningText,
@@ -281,7 +285,27 @@ describe('运行的说明文字', () => {
     },
     scope: null,
     kind: 'full',
+    after: null,
     ...over,
+  })
+
+  it('失败后来怎么样了：标签、结果后面的一句、选中时的一句、顶上一行', () => {
+    const failedRun = (id: number, failed: number) => info({ id }, { failed, passed: 3 })
+    const errorRun = (id: number) => info({ id, status: 'error' })
+    const fixed: RunInfo = { ...failedRun(15, 2), after: { state: 'fixed', by: 16 } }
+    const open: RunInfo = { ...failedRun(17, 2), after: { state: 'open', open: ['t::a', 't::b'], open_count: 2 } }
+    const ran: RunInfo = { ...errorRun(14), after: { state: 'ran', by: 15 } }
+    const notYet: RunInfo = { ...errorRun(13), after: { state: 'open', open: [], open_count: 0 } }
+    expect([fixed, open, ran, notYet, info()].map(followupTag)).toEqual(['后来都过了', null, '后来跑成了', null, null])
+    expect([fixed, open, ran, notYet, info()].map(followupText)).toEqual(['到 #16 都过了', '还有 2 个没过', '后来 #15 跑成了', '', ''])
+    expect(followupDetail(fixed)).toBe('这 2 个失败的测试到 #16 都过了')
+    expect(followupDetail({ ...fixed, summary: { ...fixed.summary, errors: 1 } })).toBe('这 3 个失败的测试到 #16 都过了')
+    expect([open, ran, info()].map(followupDetail)).toEqual(['其中 2 个之后还没过', '后来 #15 跑成了', ''])
+    expect(stillFailingHead({ tests: [{ test: 't::a', run: 17 }, { test: 't::b', run: 17 }], count: 2 }, [open])).toBe('现在还没过的测试：2 个（运行 #17）')
+    expect(stillFailingHead({ tests: [{ test: 't::a', run: 17 }, { test: 't::c', run: 12 }], count: 2 }, [])).toBe('现在还没过的测试：2 个（运行 #17 等 2 次）')
+    expect(stillFailingHead({ tests: [], count: 0 }, [fixed])).toBe('失败过的测试后来都过了')
+    expect(stillFailingHead({ tests: [], count: 0 }, [ran])).toBe('')
+    expect(stillFailingHead({ tests: [], count: 0 }, [])).toBe('')
   })
 
   it('跑完的："12 通过、1 失败，用时 3.2 秒"；跳过、出错有才写', () => {
@@ -640,6 +664,7 @@ describe('运行的范围：全量 / 只跑一条线的测试', () => {
     summary: { tests: 1, passed: 1, failed: 0, skipped: 0, errors: 0, seconds: 1, verify: null, coverage: null, mismatch_list: [], note: '', via: '' },
     scope: null,
     kind: 'full',
+    after: null,
   }
   const scoped = (id: number, line: string, title = '转账'): RunInfo => ({ ...base, id, kind: 'line', scope: { line, line_title: title, tests: 6, base_run: 1 } })
 

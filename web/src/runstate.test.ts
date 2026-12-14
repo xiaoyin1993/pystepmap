@@ -122,6 +122,7 @@ function fakeRun(analysis: number, tests: TestRunJson[], walks: Record<string, s
       summary: summary(tests.filter((t) => t.outcome === 'passed').length, tests.filter((t) => t.outcome === 'failed').length),
       scope: null,
       kind: 'full',
+      after: null,
     },
     tests: tests.map((t) => ({ test: t.test, outcome: t.outcome, walks: walks[t.test] ?? [] })),
     paths: paths(tests),

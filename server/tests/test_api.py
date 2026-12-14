@@ -800,7 +800,7 @@ def test_run_needs_a_command_and_a_confirmation_then_runs_in_the_background(clie
         msg = error_of(r, 409)
         assert r.json()["code"] == "confirm" and r.json()["command"] == PYTEST and r.json()["root"] == str(example["root"])
         assert f"会在你的项目目录（{example['root']}）里执行" in msg and "真的访问" in msg
-    assert client.get(runs).json() == {"running": None, "runs": [], "last_failure": None}
+    assert client.get(runs).json() == {"running": None, "runs": [], "still_failing": {"tests": [], "count": 0}, "last_failure": None}
     r = client.post(runs, json={"confirm": True, "command": PYTEST})
     assert r.status_code == 202 and r.json() == {"run": "started"}
     assert client.get(f"/api/projects/{pid}/test-command").json()["confirmed"] is True
@@ -808,11 +808,11 @@ def test_run_needs_a_command_and_a_confirmation_then_runs_in_the_background(clie
     [run] = body["runs"]
     assert body["last_failure"] is None and run["status"] == "ok" and run["command"] == PYTEST
     assert set(run) == {"id", "analysis_id", "started_at", "finished_at", "command", "status", "exit_code", "summary",
-                        "paths_size", "scope"}
-    assert run["scope"] is None
+                        "paths_size", "scope", "after"}
+    assert run["scope"] is None and run["after"] is None
     assert run["summary"]["tests"] == 9 and run["summary"]["verify"]["ok"] is True
     detail = client.get(f"{runs}/{run['id']}").json()
-    assert {k: v for k, v in detail.items() if k != "tests"} == run
+    assert {k: v for k, v in detail.items() if k != "tests"} == {k: v for k, v in run.items() if k != "after"}
     named = [t for t in detail["tests"] if t["test"]]
     assert len(named) == 6 and set(named[0]) == {"test", "outcome", "seconds", "cases", "functions"}
     lines = client.get(f"{runs}/output").json()["lines"]
@@ -1387,6 +1387,48 @@ def test_requirements_endpoint_says_which_later_change_changed_an_archived_desig
     assert (old["unordered"], old["deletes"], drop["deletes"], drop["design_line"]) == ([], False, True, None)
     assert [x["kind"] for x in drop["comparison"]["differences"]] == ["not_deleted"] and drop["comparison"]["outcomes"] == []
 
+
+
+def test_requirements_endpoint_gives_the_whole_history_of_a_line_and_where_it_is_now(client, example):
+    """正文里写的改名接上了链：旧名字那一版的 later 是 renamed，history 从第一版到最新一版，now 是现在代码里的那条线。"""
+    root = example["root"]
+    own = (root / ".pystepmap" / "requirements" / "R001-账户转账.md").read_text(encoding="utf-8")
+    flow = own.split("```flow\n", 1)[1].split("```", 1)[0]
+    for change, text in (("archive/2026-01-01-a", f"## 流程\n\n```flow\n功能线：按余额转账\n{flow}```\n"),
+                         ("archive/2026-01-02-b", f"## 流程\n\n```flow\n功能线：账户转账\n{flow}```\n\n「按余额转账」改名为「账户转账」\n")):
+        (root / "openspec/changes" / change).mkdir(parents=True)
+        (root / "openspec/changes" / change / "design.md").write_text(text, encoding="utf-8")
+    by_id = {r["id"]: r for r in client.get(f"/api/projects/{example['id']}/requirements").json()["requirements"]}
+    a = by_id["archive/2026-01-01-a"]
+    assert a["later"]["next"]["kind"] == "renamed" and a["later"]["next"]["to"] == "账户转账"
+    assert a["later"]["next"]["evidence"] == "「按余额转账」改名为「账户转账」"
+    assert [(s["kind"], s["title"], s["current"]) for s in a["history"]] == [("first", "按余额转账", True), ("renamed", "账户转账", False)]
+    assert a["history"][1]["evidence"] == "「按余额转账」改名为「账户转账」" and a["history"][1]["id"] == "archive/2026-01-02-b"
+    assert a["history"][1]["label"] == "b（2026-01-02）" and a["history"][1]["differences"] == []
+    assert by_id["archive/2026-01-02-b"]["now"] == {"title": "账户转账", "line_sid": "line:transfer_workflow.py::TransferWorkflow.run"}
+    assert a["now"] == by_id["archive/2026-01-02-b"]["now"]
+    assert by_id["R001"]["history"] == [] and by_id["R001"]["now"] is None
+
+
+def test_runs_say_what_became_of_each_failure(client, example):
+    from pystepmap_server.store import NewRun
+
+    store, pid = client.app.state.store, example["id"]
+
+    def add(status: str, outcome: str) -> int:
+        return store.add_run(pid, NewRun(analysis_id=None, started_at="t0", finished_at="t1", command="pytest -q",
+                                         status=status, exit_code=0, summary={"tests": 1},
+                                         tests=[{"test": "t::a", "outcome": outcome}], paths=None))
+
+    failed = add("tests_failed", "failed")
+    d = client.get(f"/api/projects/{pid}/runs").json()
+    assert d["runs"][0]["after"] == {"state": "open", "open": ["t::a"], "open_count": 1}
+    assert d["still_failing"] == {"tests": [{"test": "t::a", "run": failed}], "count": 1}
+    passed = add("ok", "passed")
+    d = client.get(f"/api/projects/{pid}/runs").json()
+    by = {r["id"]: r for r in d["runs"]}
+    assert by[failed]["after"] == {"state": "fixed", "by": passed} and by[passed]["after"] is None
+    assert d["still_failing"] == {"tests": [], "count": 0}
 
 # ---------- 只跑一条功能线的测试、MCP 的开关 ----------
 

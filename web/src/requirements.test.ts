@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { parseRequirements, type Requirement } from './api'
+import { parseRequirements, type ReqStep, type Requirement } from './api'
 import { buildLineView, emptyState, expandAllState, parseProject } from './graph'
 import {
   ARCHIVED_DRIFT,
@@ -15,6 +15,8 @@ import {
   designLineSid,
   designOutcomeSid,
   findReq,
+  historyNow,
+  historyRows,
   firstReqKey,
   FOLD_ARCHIVED,
   foldDefault,
@@ -362,6 +364,54 @@ describe('右栏', () => {
   })
 })
 
+describe('这条功能线的变化', () => {
+  const step = (o: Partial<ReqStep>): ReqStep => ({
+    change: '', label: '', kind: 'changed', title: '', id: null, file: '', differences: [], evidence: '', current: false, ...o,
+  })
+  const a: Requirement = { ...ok, id: 'archive/2026-01-01-a', file: 'openspec/changes/archive/2026-01-01-a/design.md', archived: true, comparison: null }
+  const b: Requirement = { ...ok, id: 'archive/2026-01-02-b', file: 'openspec/changes/archive/2026-01-02-b/design.md', archived: true }
+  const said = '按金额自动退款：改名为“自动退款”'
+  const withHistory: Requirement = {
+    ...a,
+    later: {
+      next: { change: b.id, label: 'b（2026-01-02）', kind: 'renamed', id: b.id, file: b.file, to: '自动退款', evidence: said },
+      latest: null, text: '后来在 b（2026-01-02）里改名为「自动退款」', differences: [], notes: [],
+    },
+    history: [
+      step({ change: a.id, label: 'a（2026-01-01）', kind: 'first', title: '按金额自动退款', id: a.id, current: true }),
+      step({ change: b.id, label: 'b（2026-01-02）', kind: 'renamed', title: '自动退款', id: b.id, evidence: said, differences: [
+        { kind: 'later_removed', text: '步骤「提交人工审核」后来去掉了' }, { kind: 'later_added', text: '后来加了步骤「通知用户」' }] }),
+    ],
+    now: null,
+  }
+
+  it('改名、改过、删掉的每一步一行，这一版标出来', () => {
+    const rows = historyRows(withHistory, [a, b])
+    expect(rows.map((x) => [x.date, x.name, x.what, x.delta, x.current])).toEqual([
+      ['01-01', 'a', '第一版', '', true],
+      ['01-02', 'b', '改名为「自动退款」', '+1 −1', false],
+    ])
+    expect(rows[1].tip).toBe('步骤「提交人工审核」后来去掉了；后来加了步骤「通知用户」\n按正文认出来的：「按金额自动退款：改名为“自动退款”」')
+    expect(rows[1].target).toBe(b)
+    expect(listMark(withHistory)).toEqual({ text: '后来改名', tone: 'muted', tip: withHistory.later!.text })
+    expect(historyNow({ ...withHistory, now: { title: '自动退款', line_sid: 'line:x' } })).toEqual({ text: '自动退款', lineSid: 'line:x' })
+    expect(historyNow({ ...withHistory, now: { title: '自动退款', line_sid: null } })?.text).toBe('现在的代码里没有这条功能线了')
+    expect(historyNow(withHistory)).toBeNull()
+  })
+
+  it('没有日期的变更、删掉的一步、只有原句没有差异的提示；不到两步不画', () => {
+    const rows = historyRows({ ...b, history: [
+      step({ change: 'specs/refund', label: 'specs/refund', kind: 'first', title: '自动退款', id: 'nope' }),
+      step({ change: 'archive/nodate', label: 'nodate', kind: 'deleted', title: '自动退款', evidence: '删掉功能线「自动退款」' }),
+    ] }, [a, b])
+    expect(rows.map((x) => [x.date, x.name, x.what, x.delta, x.tip, x.target])).toEqual([
+      ['', 'specs/refund', '第一版', '', '', null],
+      ['', 'nodate', '删掉了', '', '按正文认出来的：「删掉功能线「自动退款」」', null],
+    ])
+    expect(historyRows({ ...b, history: [step({ kind: 'first' })] }, [b])).toEqual([])
+  })
+})
+
 describe('已归档：后来被哪个变更改掉了', () => {
   const missingSid = diff.comparison!.differences.find((d) => d.kind === 'missing')!.design_nodes[0]
   const kindSid = diff.comparison!.differences.find((d) => d.kind === 'kind')!.design_nodes[0]
@@ -371,6 +421,8 @@ describe('已归档：后来被哪个变更改掉了', () => {
     kind,
     id,
     file: 'openspec/changes/archive/2026-12-10-rework-service-keys/design.md',
+    to: '',
+    evidence: '',
   })
   const deleted: Requirement = {
     ...noLine,

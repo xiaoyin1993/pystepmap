@@ -70,6 +70,7 @@ from pystepmap.selfcheck import NOISE_RECEIVERS, UnresolvedSite, classify_unreso
 
 from . import procinfo
 from .flows import add_project, home_conflict, is_analyzing, reanalyze_project
+from .followup import followups_for
 from .locks import holder
 from .merged import MergedView, merged_view, run_kind
 from .shared import FactsCache, Uncovered, containing_project, uncovered_of
@@ -98,7 +99,8 @@ OPENSPEC_HOW = ("把改完之后的流程写成 OpenSpec 变更的 design.md 里
                 "标题和代码里图上节点的标题一致；入口函数成功的那条路不写 return 时（没有返回内容的接口），成功的结局写 "
                 "`结局（成功）：执行到函数末尾`。写好后调 get_requirement（编号就是变更名），把它给的流程图地址交给用户看图确认；"
                 "实现并 analyze_project 之后再用 get_requirement 对照。改了带标记的流程代码时，走向或节点标题变了的功能线"
-                "各把改完之后的整条流程写一块，只改了步骤内部的代码的不用画；删掉一条功能线时写一个只有两行的 flow 块：`功能线：<标题>` 和 `删除`。")
+                "各把改完之后的整条流程写一块，只改了步骤内部的代码的不用画；删掉一条功能线时写一个只有两行的 flow 块：`功能线：<标题>` 和 `删除`；"
+                "改了功能线的标题时，在提案里写一句「旧标题」改名为「新标题」，新标题照常画整条 flow 块。")
 PATHS_CAVEAT = "下面列的是图上能走到各个结局的路径：只按连线，不判断前后条件是否互相矛盾，可能含实际走不到的组合；转述前对照源码核对。"
 MAX_ITEMS = 30  # project_status 里每类问题最多列几处
 MAX_BLIND = 20  # project_status 里最多列几处可能落在项目代码上的调用
@@ -856,7 +858,8 @@ class Tools:
         latest = runs[0]
         run = next((r for r in runs if r.get("scope") is None), None)  # 没跑完的全量运行也算：状态要如实报
         if run is None:
-            return [f"还没有全量的测试运行。最近一次是{_partial_word(latest)}：{_run_head(latest)}", *self._merged_counts(v)]
+            return [f"还没有全量的测试运行。最近一次是{_partial_word(latest)}：{_run_head(latest)}",
+                    *self._still_failing(v, runs), *self._merged_counts(v)]
         s = run["summary"]
         out = [f"最近一次全量运行：{_run_head(run)}"]
         if latest["id"] != run["id"]:
@@ -879,7 +882,18 @@ class Tools:
             out.append(f"没有测试走到的结局 {left} 个（共 {c['outcomes']} 个；按那次运行用的图算，uncovered_outcomes 查看）")
         if s.get("note"):
             out.append(f"说明：{s['note']}")
-        return out + self._merged_counts(v)
+        return out + self._still_failing(v, runs) + self._merged_counts(v)
+
+    def _still_failing(self, v: _View, runs: list[dict]) -> list[str]:
+        """现在还没过的测试（followup.py：失败过、之后没有一次运行说明它好了）：有时一行，名字最多列 5 个；没有时不写。"""
+        later = followups_for(self.store, v.project["id"], runs)
+        if not later.count:
+            return []
+        names = "、".join(x["test"].rsplit("::", 1)[-1] for x in later.still_failing[:5])
+        more = f"等 {later.count} 个" if later.count > 5 else ""
+        runs_in = sorted({x["run"] for x in later.still_failing}, reverse=True)
+        where = f"运行 #{runs_in[0]}" + (f" 等 {len(runs_in)} 次" if len(runs_in) > 1 else "")
+        return [f"现在还没过的测试 {later.count} 个：{names}{more}（{where}）"]
 
     def _merged_counts(self, v: _View) -> list[str]:
         """合起来看的一行：几条线没有测试走过、几条改过之后没再跑过测试（没有有路径的运行时没有这一行）。"""
@@ -1539,7 +1553,10 @@ class Tools:
         status = "已归档（OpenSpec 归档的变更）" if r.archived else \
             "由 OpenSpec 的变更流程管（这里不存）" if external else r.status
         out = [f"需求 {r.id}「{r.title}」  状态：{status}  功能线：{r.line or '（没写）'}",
-               f"文件：{r.file}" + ("（OpenSpec 文件里的 flow 代码块；要改设计就改这个文件）" if external else ""), ""]
+               f"文件：{r.file}" + ("（OpenSpec 文件里的 flow 代码块；要改设计就改这个文件）" if external else "")]
+        if history := rq.history_text(r):  # 一行：差异不展开，现在的代码对不对得上看最新那一版
+            out.append(f"这条功能线的变化：{history}")
+        out.append("")
         if r.description:
             out += ["说明：", r.description, ""]
         if r.later is None:  # 后来被改过、删掉的：要说的是"后来"那几行，不回显全文

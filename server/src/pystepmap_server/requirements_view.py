@@ -44,7 +44,11 @@ def requirements_view(root: Path, graph: ProjectGraph, missed: Missed | None, ba
     unordered、also_changing。comparison：line_sid、line_title、matches、differences（kind、text、type、title、node——实现里的
     节点 sid、design_nodes——设计图里对应的节点 sid）、notes、outcomes。later（已归档、后来的变更又动过这条线；没有时
     None）：next / latest（change、label、kind changed|deleted、id——那一版需求的编号，只有"（删除）"小节时是那个变更的第一条
-    需求，都没有时 None、file）、text、differences（同上的形状，later_removed / later_kind 带这一版设计图上的节点）、notes。"""
+    需求，都没有时 None、file、to——renamed 的新名字、evidence——从正文认出来的原句）、text、differences（同上的形状，
+    later_removed / later_kind 带这一版设计图上的节点）、notes。history（已归档、specs/ 的这条线从第一版到最后的整条变化，
+    少于两步时 []）：change、label、kind first|changed|renamed|deleted、title、id、file、differences（kind、text：和前一步比）、
+    evidence、current（就是这一版）。now：history 最后一步不是删掉、那一版和现在的代码对照过时 {title, line_sid}（没对上
+    功能线时 line_sid 为 None），否则 None。"""
     found = rq.load_requirements(root)
     design = rq.design_graph(found)
     first_of = {}  # 变更 → 它的第一条需求的编号（只有"（删除）"小节的那一版跳到这里）
@@ -55,7 +59,14 @@ def requirements_view(root: Path, graph: ProjectGraph, missed: Missed | None, ba
         if ver is None:
             return None
         return {"change": ver.change, "label": rq.change_label(ver.change), "kind": ver.kind,
-                "id": ver.req.id if ver.req is not None else first_of.get(ver.change), "file": ver.file}
+                "id": ver.req.id if ver.req is not None else first_of.get(ver.change), "file": ver.file,
+                "to": ver.to, "evidence": ver.evidence}
+
+    def step(r: rq.Requirement, s: rq.HistoryStep) -> dict:
+        return {"change": s.change, "label": rq.change_label(s.change), "kind": s.kind, "title": s.title,
+                "id": s.req.id if s.req is not None else first_of.get(s.change), "file": s.file,
+                "differences": [{"kind": d.kind, "text": d.text} for d in s.differences], "evidence": s.evidence,
+                "current": s.req is r}
 
     out = []
     for r in found:
@@ -87,4 +98,13 @@ def requirements_view(root: Path, graph: ProjectGraph, missed: Missed | None, ba
                 "outcomes": outcomes}
             item["reachable_status"] = rq.reachable_status(r, cmp, covered)
         out.append(item)
+    items = {id(r): item for r, item in zip(found, out, strict=True)}
+    for r, item in zip(found, out, strict=True):  # 整条变化：最后一步那一版和现在的代码对照的结果是"现在的代码"
+        item["history"] = [step(r, s) for s in r.history]
+        item["now"] = None
+        last = r.history[-1] if r.history else None
+        if last is not None and last.kind != "deleted" and last.req is not None:
+            cmp = items[id(last.req)]["comparison"] if id(last.req) in items else None
+            if cmp is not None:
+                item["now"] = {"title": cmp["line_title"] or last.title, "line_sid": cmp["line_sid"] or None}
     return {"requirements": out, "graph": json.loads(to_json(design)), "basis": basis if missed is not None else None}

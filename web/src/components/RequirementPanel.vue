@@ -5,11 +5,15 @@
 // 点了设计图上的节点时，最上面先写这个节点：类型、标题、和实现对不上的原因（设计图没有源码，不取源码）。只读。
 // 已归档、后来被别的变更改过 / 删掉的：结论是"后来在 X 里改过 / 删掉了"，下面能跳到那一版、最新一版；"不一致的地方"换成
 // "后来的变化"（和后来那一版设计比），不显示测试覆盖（和现在的代码无关）。
+// 已归档、specs/ 的有整条变化（至少两步）时，"这条功能线的变化"一段：每个变更做了什么（第一版 / 改过 / 改名 / 删掉了）、
+// 加减了几个节点（悬停看差异和认出改名、删除的原句），最后一行是现在的代码（能切到实现的那条线）。
 import { computed, ref, watch } from 'vue'
 import { NModal, NScrollbar } from 'naive-ui'
 import {
   descriptionParagraphs,
   designOutcomeSid,
+  historyNow,
+  historyRows,
   laterTarget,
   outcomeRows,
   reachableNote,
@@ -27,6 +31,7 @@ import {
   reqGraph,
   reqMarks,
   requirements,
+  selectLine,
   selectRequirement,
   selected,
 } from '../state'
@@ -58,6 +63,9 @@ const laterLinks = computed(() => {
   if (l.latest) out.push(row(l.latest, l.latest.kind === 'deleted' ? '打开删掉它的变更' : '看最新一版'))
   return out
 })
+/** 这条功能线从第一版到现在的整条变化（每一步能跳过去看那一版）；最后一行是现在的代码 */
+const history = computed(() => (r.value ? historyRows(r.value, requirements.value) : []))
+const now = computed(() => (r.value && history.value.length ? historyNow(r.value) : null))
 /** 备注：对照的、后来那一版的、分不清先后的、进行中也在改的 */
 const notes = computed(() => {
   const x = r.value
@@ -130,6 +138,27 @@ watch(
             <code v-else class="d-code" :title="`${l.text}：列表里没有对应的需求`">{{ l.file }}</code>
           </template>
         </p>
+
+        <section v-if="history.length" class="d-sec">
+          <h3>这条功能线的变化</h3>
+          <ul class="d-list rq-history">
+            <li v-for="(h, i) in history" :key="i" :class="{ 'rq-h-current': h.current }" :title="h.tip || undefined">
+              <span class="rq-h-date">{{ h.date }}</span>
+              <span class="rq-h-name" :title="h.name">{{ h.name }}</span>
+              <span class="rq-h-what">{{ h.what }}<span v-if="h.delta" class="rq-h-delta">{{ h.delta }}</span></span>
+              <span v-if="h.current" class="rq-h-here">这一版</span>
+              <button v-else-if="h.target" class="d-link" @click="selectRequirement(reqKeyOf(h.target))">看那一版</button>
+              <span v-else />
+            </li>
+            <li v-if="now" class="rq-h-now">
+              <span class="rq-h-date" />
+              <span class="rq-h-name">现在的代码</span>
+              <span class="rq-h-what" :class="{ 'd-dim': !now.lineSid }">{{ now.text }}</span>
+              <button v-if="now.lineSid" class="d-link" @click="selectLine(now.lineSid)">看实现</button>
+              <span v-else />
+            </li>
+          </ul>
+        </section>
 
         <section v-if="r.errors.length" class="d-sec">
           <h3>读不懂的地方 <span class="d-n">{{ r.errors.length }}</span></h3>

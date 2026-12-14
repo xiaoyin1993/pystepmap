@@ -103,12 +103,14 @@ const changeOf = (r: Requirement): string => r.id.replace(/#\d+$/, '')
 
 const noLineOf = (c: ReqComparison | null): ReqDifference | undefined => c?.differences.find((d) => d.kind === 'no_line')
 
+const LATER_MARK: Record<ReqVersion['kind'], string> = { changed: '后来改过', deleted: '后来删了', renamed: '后来改名' }
+
 export function listMark(r: Requirement): ReqListMark | null {
   if (r.errors.length || (!r.comparison && !r.later)) {
     return { text: '读不懂', tone: 'bad', tip: r.errors.length ? `需求文件读不懂：${r.errors.join('；')}` : '需求文件读不懂，没有和实现对照' }
   }
   // 后来被别的变更改过 / 删掉了：短标记，是哪个变更写在提示里（列表窄，变更名又长，写在标记上会把标题挤没）
-  if (r.later) return { text: r.later.next.kind === 'deleted' ? '后来删了' : '后来改过', tone: 'muted', tip: r.later.text }
+  if (r.later) return { text: LATER_MARK[r.later.next.kind], tone: 'muted', tip: r.later.text }
   const c = r.comparison!
   if (r.deletes) return c.matches ? null : { text: '代码里还在', tone: 'warn', tip: c.differences.map((d) => d.text).join('；') }
   const noLine = noLineOf(c)
@@ -116,6 +118,53 @@ export function listMark(r: Requirement): ReqListMark | null {
   if (noLine) return { text: '找不到功能线', tone: 'warn', tip: noLine.text }
   if (c.differences.length) return { text: `${c.differences.length} 处不一致`, tone: 'warn', tip: `设计的流程和实现有 ${c.differences.length} 处不一致` }
   return null
+}
+
+/** "这条功能线的变化"里的一行 */
+export interface HistoryRow {
+  /** 归档日期 MM-DD；没有时空 */
+  date: string
+  /** 变更名（去掉 archive/ 和开头的日期） */
+  name: string
+  /** 第一版 / 改过 / 改名为「X」/ 删掉了 */
+  what: string
+  /** 和前一步比加了几个、去掉了几个节点：'+2 −1'；没有时空 */
+  delta: string
+  /** 悬停：差异的原文；从正文认出来的另起一行给原句 */
+  tip: string
+  /** 点"看那一版"跳到的需求；找不到时 null */
+  target: Requirement | null
+  /** 就是正在看的这一版 */
+  current: boolean
+}
+
+const STEP_WHAT: Record<string, string> = { first: '第一版', changed: '改过', deleted: '删掉了' }
+
+/** 整条变化的每一步一行；不到两步时空 */
+export function historyRows(r: Requirement, reqs: Requirement[]): HistoryRow[] {
+  if (r.history.length < 2) return []
+  return r.history.map((s) => {
+    const dir = s.change.startsWith(ARCHIVE_PREFIX) ? s.change.slice(ARCHIVE_PREFIX.length) : ''
+    const m = DATED.exec(dir)
+    const added = s.differences.filter((d) => d.kind === 'later_added').length
+    const removed = s.differences.filter((d) => d.kind === 'later_removed').length
+    const tip = [s.differences.map((d) => d.text).join('；'), s.evidence ? `按正文认出来的：「${s.evidence}」` : '']
+    return {
+      date: m ? m[1].slice(5) : '',
+      name: m ? m[2] : dir || s.change,
+      what: s.kind === 'renamed' ? `改名为「${s.title}」` : STEP_WHAT[s.kind],
+      delta: [added ? `+${added}` : '', removed ? `−${removed}` : ''].filter(Boolean).join(' '),
+      tip: tip.filter(Boolean).join('\n'),
+      target: s.id ? findReq(reqs, s.id) : null,
+      current: s.current,
+    }
+  })
+}
+
+/** "现在的代码"那一行：现在的标题和能切过去的功能线；代码里找不到时说没有了；没有整条变化、最后删掉了时 null */
+export function historyNow(r: Requirement): { text: string; lineSid: string | null } | null {
+  if (!r.now) return null
+  return r.now.line_sid ? { text: r.now.title, lineSid: r.now.line_sid } : { text: '现在的代码里没有这条功能线了', lineSid: null }
 }
 
 /**

@@ -542,6 +542,150 @@ def test_two_versions_with_the_same_nodes_or_an_unreadable_later_one_say_so(tmp_
     assert broken_next.later.differences == [] and broken_next.later.notes == ["后来在 b（2026-01-02）改过，那一版读不懂，比不了"]
 
 
+# ---------- 正文里写的改名、删除 ----------
+
+OLD = {rq._norm(t): t for t in ("订单退款", "按金额自动退款", "退款列表", "账户转账")}
+NEW = {rq._norm(t): t for t in ("订单退款和补偿", "自动退款", "订单详情")}
+
+
+def test_prose_renames_need_the_old_line_before_and_the_new_line_after_the_word():
+    ev = rq.prose_events("- 「订单退款」改名为「订单退款和补偿」，整条重写：\n", OLD, NEW)
+    assert ev == [("renamed", "订单退款", "订单退款和补偿", "「订单退款」改名为「订单退款和补偿」，整条重写：")]
+    text = "- 按金额自动退款：走向不变。原来只看金额，所以功能线改名为“自动退款”，第一步改了。\n"
+    assert [e[:3] for e in rq.prose_events(text, OLD, NEW)] == [("renamed", "按金额自动退款", "自动退款")]  # 被包住的"自动退款"不算
+
+
+def test_step_renames_and_plain_mentions_are_not_line_renames():
+    assert rq.prose_events("- 「订单退款」：唯一的步骤改名为「原路退款并通知」。\n", OLD, NEW) == []
+    assert rq.prose_events("- 订单退款、账户转账改名为「订单退款和补偿」\n", OLD, NEW) == []  # 两个旧名字：不下结论
+    assert rq.prose_events("订单退款这条线只改了内容。\n", OLD, NEW) == []
+
+
+def test_prose_deletions_under_a_lead_in_or_in_one_sentence():
+    text = "删除一条功能线：\n\n- 退款列表（`GET /api/refunds`）：并进「订单详情」。\n- 账户转账、订单退款：都留着。\n\n别的段落。\n"
+    assert [e[:2] for e in rq.prose_events(text, OLD, NEW)] == [("deleted", "退款列表")]
+    assert [e[:2] for e in rq.prose_events("- 删掉功能线「退款列表」，并进订单详情。\n", OLD, NEW)] == [("deleted", "退款列表")]
+    assert rq.prose_events("```text\n删除一条功能线：\n- 退款列表\n```\n", OLD, NEW) == []  # 围栏里的不看
+    assert rq.prose_events("- 「订单退款」：功能线走向不变，删掉了步骤「提交人工审核」。\n", OLD, NEW) == []  # 删的是步骤
+
+
+def test_other_ways_of_writing_a_line_rename_are_read_too():
+    for s in ("- 订单退款：改名为订单退款和补偿。\n", "- 功能线「订单退款」改名为「订单退款和补偿」\n",
+              "- 「订单退款」这条功能线更名为「订单退款和补偿」。\n", "「订单退款」改名「订单退款和补偿」\n"):
+        assert [e[:3] for e in rq.prose_events(s, OLD, NEW)] == [("renamed", "订单退款", "订单退款和补偿")], s
+
+
+def test_renames_of_functions_fields_or_steps_and_saying_no_rename_are_not_line_renames():
+    for s in ("- 账户转账：把 _check 函数改名为 check_balance，订单详情不受影响。\n",
+              "- 订单退款：响应里的 amount 字段重命名为 total，和订单详情保持一致。\n",
+              "- 订单退款：步骤「查询订单」改名为「读取订单详情」。\n",
+              "- 订单退款：功能线上的步骤「查询」改名为「订单详情」。\n",
+              "- 订单退款没有改名，新增了自动退款。\n",
+              "- 订单退款这条功能线不改名；另外新加一条功能线自动退款。\n",
+              "- 订单退款：内部函数调整，改名为「订单详情」。\n",
+              "- 订单退款改名为订单退款和补偿两条。\n"):
+        assert rq.prose_events(s, OLD, NEW) == [], s
+
+
+def test_deleting_steps_or_saying_no_deletion_are_not_line_deletions():
+    for s in ("- 订单退款：去掉功能线上的「人工审核」判断。\n",
+              "- 删掉功能线「订单退款」里的步骤「人工审核」。\n",
+              "- 订单退款：没有删除功能线，只是拆成两步。\n",
+              "- 订单退款：删除功能线「旧的批量退款」，它早就不用了。\n",
+              "- 删除一条功能线，订单退款保留。\n"):
+        assert rq.prose_events(s, OLD, NEW) == [], s
+
+
+def test_a_deletion_lead_in_counts_only_top_level_items_that_do_not_keep_the_line():
+    text = ("删除一条功能线：\n\n- 退款列表：并进订单详情。\n  - 订单退款：它的入口改到订单详情。\n"
+            "- 账户转账：不动。\n")
+    assert [e[:2] for e in rq.prose_events(text, OLD, NEW)] == [("deleted", "退款列表")]
+    two = "删除一条功能线：\n\n- 退款列表：并进订单详情。\n- 账户转账：并进订单详情。\n"
+    assert rq.prose_events(two, OLD, NEW) == []  # 说一条、认出两条：不下结论
+    assert len(rq.prose_events(two.replace("一条", "几条"), OLD, NEW)) == 2
+    reasons = "删除功能线「退款列表」，原因如下：\n\n- 订单退款已经能列出退款了。\n"
+    assert [e[:2] for e in rq.prose_events(reasons, OLD, NEW)] == [("deleted", "退款列表")]  # 原因不是要删的线
+
+
+def test_prose_units_split_items_paragraphs_and_headings_outside_fences():
+    text = ("## 改动\n\n第一段\n接着第一段\n\n- 一项\n  折行的续行\n  - 缩进的子项\n1. 编号项\n\n```text\n- 围栏里\n```\n"
+            "末尾一段\n")
+    assert rq.prose_units(text) == [("heading", "改动"), ("para", "第一段 接着第一段"), ("item", "一项 折行的续行"),
+                                    ("subitem", "缩进的子项"), ("item", "编号项"), ("para", "末尾一段")]
+
+
+def test_an_archived_design_is_linked_through_a_rename_or_deletion_written_in_prose(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款") + flow_md("退款列表", "步骤：读取退款\n结局（成功）：返回\n", "列表"))
+    archived(tmp_path, "archive/2026-01-02-b", flow_md("订单退款和补偿", REFUND_LATER))
+    (tmp_path / "openspec/changes/archive/2026-01-02-b/proposal.md").write_text(
+        "- 「订单退款」改名为「订单退款和补偿」：多一步通知。\n\n删除一条功能线：\n\n- 退款列表：并进订单详情。\n", encoding="utf-8")
+    found = by_id(tmp_path)
+    a, lst = found["archive/2026-01-01-a"], found["archive/2026-01-01-a#2"]
+    n = a.later.next
+    assert (n.change, n.kind, n.to, n.req is found["archive/2026-01-02-b"]) == ("archive/2026-01-02-b", "renamed", "订单退款和补偿", True)
+    assert n.evidence == "「订单退款」改名为「订单退款和补偿」：多一步通知。" and n.file.endswith("2026-01-02-b/proposal.md")
+    assert (lst.later.next.kind, lst.later.next.req, lst.later.next.evidence) == ("deleted", None, "退款列表：并进订单详情。")
+
+
+def test_blocks_win_over_prose_in_the_same_change(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-02-b", flow_md("订单退款", REFUND_LATER) + flow_md("订单退款和补偿", REFUND_FLOW, "新")
+             + "「订单退款」改名为「订单退款和补偿」\n")
+    assert by_id(tmp_path)["archive/2026-01-01-a"].later.next.kind == "changed"  # b 还有订单退款的 flow 块：不是改名
+
+
+def test_the_chain_follows_renames_to_the_newest_version_and_history_starts_at_the_first(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("按金额自动退款"))
+    archived(tmp_path, "archive/2026-01-02-b", flow_md("自动退款", REFUND_LATER)
+             + "- 按金额自动退款：走向不变，所以功能线改名为“自动退款”。\n")
+    archived(tmp_path, "archive/2026-01-03-c", flow_md("自动退款"))
+    archived(tmp_path, "archive/2026-01-04-d", flow_md("自动退款和补偿", REFUND_LATER) + "「自动退款」改名为「自动退款和补偿」\n")
+    found = by_id(tmp_path)
+    a, b, c, d = (found[f"archive/2026-01-0{i}-{x}"] for i, x in ((1, "a"), (2, "b"), (3, "c"), (4, "d")))
+    assert (a.later.next.change, a.later.latest.change) == ("archive/2026-01-02-b", "archive/2026-01-04-d")
+    assert rq.later_text(a) == "后来在 b（2026-01-02）里改名为「自动退款」；最新的一版在 d（2026-01-04）"
+    assert any(n.startswith("是按 b（2026-01-02）的正文认出来的：「按金额自动退款：") for n in a.later.notes)
+    assert rq.later_text(c) == "后来在 d（2026-01-04）里改名为「自动退款和补偿」" and d.later is None
+    for r in (a, b, c, d):  # 从哪一版打开都是同一条链
+        assert [(s.change[-1], s.kind, s.title) for s in r.history] == [
+            ("a", "first", "按金额自动退款"), ("b", "renamed", "自动退款"), ("c", "changed", "自动退款"), ("d", "renamed", "自动退款和补偿")]
+        assert [s.req is r for s in r.history].count(True) == 1
+    assert [(x.kind, x.title) for x in c.history[1].differences] == [(x.kind, x.title) for x in rq.design_differences(a.items, b.items)]
+    assert rq.history_text(c) == ("a（2026-01-01）→ b（2026-01-02，改名为「自动退款」）→ c（2026-01-03，改过，这一版）"
+                                  "→ d（2026-01-04，改名为「自动退款和补偿」）")
+
+
+def test_history_ends_at_a_deletion_and_is_empty_for_a_single_version(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-02-b", "```flow\n功能线：订单退款\n删除\n```\n")
+    archived(tmp_path, "archive/2026-01-03-c", flow_md("账户转账"))
+    found = by_id(tmp_path)
+    assert [s.kind for s in found["archive/2026-01-01-a"].history] == ["first", "deleted"]
+    assert found["archive/2026-01-03-c"].history == [] and rq.history_text(found["archive/2026-01-03-c"]) == ""
+
+
+def test_a_long_sentence_is_cut_in_the_note_and_specs_get_the_history_too(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-02-b", flow_md("订单退款和补偿")
+             + "「订单退款」改名为「订单退款和补偿」，" + "因为要补偿" * 20 + "\n")
+    spec = tmp_path / "openspec/specs/refund/spec.md"
+    spec.parent.mkdir(parents=True)
+    spec.write_text(flow_md("订单退款和补偿", REFUND_LATER), encoding="utf-8")
+    found = by_id(tmp_path)
+    [note] = [n for n in found["archive/2026-01-01-a"].later.notes if n.startswith("是按")]
+    assert note.endswith("…」") and len(note.split("「", 1)[1]) == 80 + 2
+    assert [(s.change, s.kind) for s in found["specs/refund"].history] == [
+        ("archive/2026-01-01-a", "first"), ("archive/2026-01-02-b", "renamed"), ("specs/refund", "changed")]
+    assert rq.history_text(found["specs/refund"]).endswith("→ specs/refund（改过，这一版）")
+
+
+def test_one_old_line_read_two_ways_in_the_same_change_is_left_alone(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-02-b", flow_md("订单退款和补偿", REFUND_LATER) + flow_md("自动退款", REFUND_FLOW, "二")
+             + "「订单退款」改名为「订单退款和补偿」\n\n「订单退款」改名为「自动退款」\n")
+    assert by_id(tmp_path)["archive/2026-01-01-a"].later is None
+
+
 def git(root: Path, *args: str, when: str | None = None) -> None:
     env = {**os.environ, "GIT_AUTHOR_DATE": when, "GIT_COMMITTER_DATE": when} if when else None
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",

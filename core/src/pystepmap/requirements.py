@@ -52,8 +52,10 @@
 对照反过来——图上没有这条功能线才对得上，还在时一处 not_deleted；不画设计图。只写一个 `### <功能线>（删除）` 小节、
 不写删除块的旧写法由 deletion_headings 认出来，只用来找已归档的设计"后来被谁删了"。
 已归档的设计（load_requirements 里 _link_later 填）：之后第一个动过同一条功能线的已归档变更（或 specs/）是 later.next——
-写了同名功能线的 flow 块是改过（和那一版设计直接比，不再和现在的代码比），删除块或"（删除）"小节是删掉了；正文里只是
-提到不算。先后按目录名开头的日期、再按目录第一次进 git 的时间（没提交的最新）；同一天又分不清先后（同一个提交、没有 git）
+写了同名功能线的 flow 块是改过（和那一版设计直接比，不再和现在的代码比），删除块或"（删除）"小节是删掉了；没有这些块时
+再看已归档变更的正文（prose_events，宁可认不出，不能认错）："「旧名字」改名为「新名字」"这样紧挨着写的是改名，"删除一条
+功能线："下面的列表项、"删掉功能线「旧名字」"这样的一句是删掉了；说的是步骤、函数、字段，说没改、没删、保留的，只是提到的，都
+不算。先后按目录名开头的日期、再按目录第一次进 git 的时间（没提交的最新）；同一天又分不清先后（同一个提交、没有 git）
 时不下结论，记进 unordered。之后没有变更再动它的是这条线最新的一版，照常和代码对照（对不上时说 ARCHIVED_DRIFT / ARCHIVED_GONE）。
 
 只用标准库；只读项目文件——写文件只有 save_requirement，由调用方（MCP 的保存工具）明确调用，只写
@@ -66,6 +68,7 @@ import math
 import re
 import subprocess
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -123,6 +126,7 @@ class Requirement:
     later: Later | None = None  # 已归档的：之后的变更怎么动了这条功能线（_link_later 填；没有时这一版就是最新的）
     unordered: list[str] = field(default_factory=list)  # 已归档的：同一天归档、分不清先后、也写了这条线的变更（change_label）
     also_changing: list[str] = field(default_factory=list)  # 已归档的最新一版：进行中的变更里也写了这条线的变更名
+    history: list[HistoryStep] = field(default_factory=list)  # 已归档、specs/ 的：这条线从最早一版到最后的整条变化（_link_later 填）
 
 
 @dataclass
@@ -153,9 +157,11 @@ class Version:
     """一条功能线在某个变更里的一版（_link_later 用）。"""
 
     change: str  # 编号前缀：archive/<目录名> 或 specs/<能力>
-    kind: str  # changed（写了整条流程）/ deleted（删除块或"（删除）"小节）
-    req: Requirement | None  # 那一版的需求（flow 块、删除块）；只有"（删除）"小节时 None
+    kind: str  # changed（写了整条流程）/ deleted（删除块、"（删除）"小节或正文）/ renamed（正文里写了改名）
+    req: Requirement | None  # 那一版的需求（flow 块、删除块；renamed 是新名字那块 flow）；"（删除）"小节、正文里的删除时 None
     file: str  # 那一版所在的文件（相对项目根）
+    to: str = ""  # renamed：新名字（原样的标题）
+    evidence: str = ""  # 从正文认出来的：原句（去掉列表符号、合并空白）；flow 块、删除块、小节来的为空
 
 
 @dataclass
@@ -166,6 +172,19 @@ class Later:
     latest: Version | None  # 这条线最后一版；就是 next、或者最后几版分不清先后时 None
     differences: list[Difference]  # next 改过、两版都读得懂时：later_removed / later_added / later_kind
     notes: list[str]
+
+
+@dataclass
+class HistoryStep:
+    """一条功能线整条变化里的一步（Requirement.history）。"""
+
+    change: str
+    kind: str  # first（最早一版）/ changed / renamed / deleted
+    title: str  # 这一步之后功能线的标题（renamed 是新名字）
+    req: Requirement | None  # 那一版的需求（能点过去看）；"（删除）"小节、正文里的删除时 None
+    file: str
+    differences: list[Difference]  # 和前一步的设计比（两版都读得懂时）
+    evidence: str  # 从正文认出来的原句
 
 
 # 已归档的最新一版（之后没有变更再动它）和代码对不上时的说法：不替人下结论
@@ -354,6 +373,165 @@ def deletion_headings(text: str) -> list[str]:
     return out
 
 
+_LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)$")
+_RENAME_WORDS = ("改名", "更名", "重命名", "改叫")
+# 说删掉一条功能线的词；后面紧跟"里、上、中、内、下、的"时说的是线上的东西（去掉功能线上的判断），不算
+_DELETE_LINE = re.compile(r"(删除|删掉|去掉)了?(一条|这条|整条|几条|两条|三条|\d+条)?功能线(?![里上中内下的])")
+_LEAD_COUNT = {"一条": 1, "这条": 1, "整条": 1, "两条": 2, "三条": 3}
+_PUNCT = "，。；：,.;:！!？、（()）"
+_QUOTES = "「」“”\"『』'‘’"
+_NEGATION = re.compile(r"[不没未别]|无需|无须")
+_ON_LINE = re.compile(r"步骤|判断|循环|结局|节点")  # 说的是线上的东西
+_NOT_LINE = re.compile(_ON_LINE.pattern + r"|字段|函数|参数|接口|方法|变量|文件")  # 线上的东西或者代码
+_KEEP = re.compile(r"保留|留着|不动|不删|不变")
+_LINE_SUBJECT = re.compile(r"(这条|整条|那条)?(功能)?线?的?(标题|名字|名称)?")
+_RENAME_TAIL = re.compile(r"(为|成|叫)?[：:]?[「“\"『'‘]?")
+_DELETE_TAIL = re.compile(r"[：:]?[「“\"『'‘]?")
+
+
+def prose_units(text: str) -> list[tuple[str, str]]:
+    """Markdown 正文切成一段一段（代码围栏里的不算）：[(kind, 文字)]，kind 是 item（顶格的列表项连着它折行的续行）、
+    subitem（缩进两格以上的子项）、para（普通段落）、heading（标题）。文字去掉列表符号、标题的 #，空白合并成一个空格。"""
+    out: list[tuple[str, str]] = []
+    kind, buf, fence = "", [], ""
+
+    def flush() -> None:
+        nonlocal kind, buf
+        if kind and (s := " ".join(" ".join(buf).split())):
+            out.append((kind, s))
+        kind, buf = "", []
+
+    for raw in text.splitlines():
+        s = raw.strip()
+        if fence:
+            if s.startswith(fence) and not s.strip(fence[0]):
+                fence = ""
+        elif m := _FENCE.match(s):
+            flush()
+            fence = m.group(1)
+        elif not s:
+            flush()
+        elif s.startswith("#"):
+            flush()
+            out.append(("heading", " ".join(s.lstrip("#").split())))
+        elif m := _LIST_ITEM.match(raw):
+            flush()
+            wide = raw.expandtabs(4)
+            kind, buf = "subitem" if len(wide) - len(wide.lstrip()) >= 2 else "item", [m.group(1)]
+        elif kind:
+            buf.append(s)
+        else:
+            kind, buf = "para", [s]
+    flush()
+    return [(k, s) for k, s in out if s]
+
+
+def _plain(text: str) -> str:
+    """正文里找功能线名字用的写法：同 _norm，但不去掉句末的标点（位置要留着）。"""
+    return "".join(text.replace("`", "").split()).replace("?", "？")
+
+
+def _mentions(unit: str, names: list[str]) -> list[tuple[int, str]]:
+    """一段里出现的候选名字（_norm 过的）：[(位置, 名字)]，按位置排；被更长的候选名字包住的那次出现不算。"""
+    found = []
+    for name in names:
+        start = unit.find(name)
+        while start >= 0:
+            found.append((start, start + len(name), name))
+            start = unit.find(name, start + 1)
+    kept = [(s, n) for s, e, n in found
+            if not any(s2 <= s and e <= e2 and e2 - s2 > e - s for s2, e2, _ in found)]
+    return sorted(kept)
+
+
+def _name_at(flat: str, pos: int, names: list[str]) -> str:
+    """flat 里从 pos 起最长的候选名字；后面紧跟着一段的末尾、引号或标点才算（"订单退款两条"里的不算），没有时是空串。"""
+    name = max((n for n in names if flat.startswith(n, pos)), key=len, default="")
+    end = pos + len(name)
+    return name if name and (end == len(flat) or flat[end] in _QUOTES + _PUNCT) else ""
+
+
+def _clause(text: str, names: list[str]) -> str:
+    """text 按标点切开的最后一小句，去掉引号和候选名字（名字里的"不"不当否定）。"""
+    last = re.split(f"[{re.escape(_PUNCT)}]", text)[-1]
+    for name in sorted(names, key=len, reverse=True):
+        last = last.replace(name, "")
+    return "".join(c for c in last if c not in _QUOTES)
+
+
+def _renamed(flat: str, word: int, old: dict[str, str], new: dict[str, str], names: list[str],
+             seen: list[tuple[int, str]]) -> tuple[str, str] | None:
+    """改名的词在 word 处：前面恰好一个旧名字，并且紧挨着（中间只有引号、标点，或者"这条功能线""功能线"之类，不说步骤、函数、
+    字段这些）；这个词所在的小句里没有否定（不、没、未……）；词后面隔着"为 / 成 / 叫"、冒号、引号紧跟一个新名字。"""
+    before = list(dict.fromkeys(n for s, n in seen if s < word and n in old))
+    if len(before) != 1 or _NEGATION.search(_clause(flat[:word], names)):
+        return None
+    was = before[0]
+    gap = flat[max(s for s, n in seen if n == was and s < word) + len(was):word]
+    last = _clause(gap, names)
+    near = all(c in _QUOTES + _PUNCT for c in gap) or "功能线" in last or bool(last and _LINE_SUBJECT.fullmatch(last))
+    if not near or _NOT_LINE.search(last):
+        return None
+    word_end = word + next(len(w) for w in _RENAME_WORDS if flat.startswith(w, word))
+    to = _name_at(flat, _RENAME_TAIL.match(flat, word_end).end(), names)
+    return (was, to) if to in new and to != was else None
+
+
+def _deleted(flat: str, said: re.Match[str], old: dict[str, str], names: list[str], olds: list[str]) -> str:
+    """一句里说删掉功能线（said）：前面这一小句没有否定、整句不说步骤判断这些，说删除的词后面（隔着冒号、引号）紧跟一个旧
+    名字，并且这句只提到这一个旧名字。认出来时返回它，否则空串。"""
+    if _NEGATION.search(_clause(flat[:said.start()], names)) or _ON_LINE.search(flat):
+        return ""
+    was = _name_at(flat, _DELETE_TAIL.match(flat, said.end()).end(), names)
+    return was if was in old and olds == [was] else ""
+
+
+def prose_events(text: str, old: dict[str, str], new: dict[str, str]) -> list[tuple[str, str, str, str]]:
+    """已归档变更的正文里写的改名、删除（宁可认不出，不能认错）。old：之前有、这个变更里没有 flow 块的功能线；new：这个
+    变更里 flow 块的功能线；都是 {_norm(标题): 标题}。返回 [("renamed", 旧, 新, 原句) | ("deleted", 旧, "", 原句)]（旧、新是
+    _norm 过的）。
+    改名（_renamed）：一段里第一个"改名 / 更名 / 重命名 / 改叫"，"「旧名字」改名为「新名字」"这样紧挨着写。
+    删除：一句里"删掉功能线「旧名字」"（_deleted）；或者只写了"删除一条功能线："（说删除的词后面只有冒号）的段落下面，顶格的
+    列表项里恰好一个旧名字、是这一项第一个提到的名字、没说保留 / 不动、没说步骤判断这些——引子说了几条（一条、两条……）而认出来的
+    条数不一样时都不算。缩进的子项不当要删的线，也不打断引子；下一个段落或标题结束引子。"""
+    names = [n for n in {**old, **new} if n]
+    out: list[tuple[str, str, str, str]] = []
+    lead: tuple[int | None, list[tuple[str, str, str, str]]] | None = None  # 引子说了几条、下面认出来的
+
+    def close_lead() -> None:
+        nonlocal lead
+        if lead is not None and lead[0] in (None, len(lead[1])):
+            out.extend(lead[1])
+        lead = None
+
+    for kind, unit in prose_units(text):
+        if kind in ("para", "heading"):
+            close_lead()
+        flat = _plain(unit)
+        word = min((i for w in _RENAME_WORDS if (i := flat.find(w)) >= 0), default=-1)
+        said = _DELETE_LINE.search(flat)
+        under_lead = kind == "item" and lead is not None
+        if word < 0 and said is None and not under_lead:
+            continue
+        seen = _mentions(flat, names)
+        olds = list(dict.fromkeys(n for _, n in seen if n in old))
+        if word >= 0:
+            if pair := _renamed(flat, word, old, new, names, seen):
+                out.append(("renamed", *pair, unit))
+        elif lead is not None and under_lead:
+            if len(olds) == 1 and seen[0][1] == olds[0] and not _KEEP.search(flat) and not _ON_LINE.search(flat):
+                lead[1].append(("deleted", olds[0], "", unit))
+        elif said is None:
+            continue
+        elif kind == "para" and flat[said.end():] in ("：", ":") and not _NEGATION.search(_clause(flat[:said.start()], names)):
+            count = said.group(2) or ""
+            lead = (int(count[:-1]) if count[:-1].isdigit() else _LEAD_COUNT.get(count), [])
+        elif was := _deleted(flat, said, old, names, olds):
+            out.append(("deleted", was, "", unit))
+    close_lead()
+    return list(dict.fromkeys(out))
+
+
 def change_of(r: Requirement) -> str:
     """OpenSpec 的需求属于哪个变更（规格）：编号去掉末尾的 #n（archive/2026-12-10-service-keys#2 → archive/2026-12-10-service-keys）。"""
     return re.sub(r"#\d+$", "", r.id)
@@ -532,15 +710,59 @@ def design_differences(old: list[Item], new: list[Item]) -> list[Difference]:
 
 
 def later_text(r: Requirement) -> str:
-    """一句话：后来在 X 里改过 / 删掉了（再后来在 Y 里删掉了；最新的一版在 Y）。没有 later 时空串。"""
+    """一句话：后来在 X 里改过 / 改名为「新」/ 删掉了（再后来在 Y 里删掉了；最新的一版在 Y）。没有 later 时空串。"""
     if r.later is None:
         return ""
     n, last = r.later.next, r.later.latest
-    text = f"后来在 {_cite(n.change)}里{'删掉了' if n.kind == 'deleted' else '改过'}"
+    did = {"deleted": "删掉了", "renamed": f"改名为「{n.to}」"}.get(n.kind, "改过")
+    text = f"后来在 {_cite(n.change)}里{did}"
     if last is not None:
         text += (f"，再后来在 {_cite(last.change)}里删掉了" if last.kind == "deleted"
                  else f"；最新的一版在 {change_label(last.change)}")
     return text
+
+
+def history_text(r: Requirement) -> str:
+    """整条变化的一行：a（2026-01-01）→ b（2026-01-02，改名为「新」，这一版）→ c（2026-01-03，删掉了）。少于两步时空串。"""
+    if len(r.history) < 2:
+        return ""
+    parts = []
+    for s in r.history:
+        bits = {"changed": ["改过"], "renamed": [f"改名为「{s.title}」"], "deleted": ["删掉了"]}.get(s.kind, [])
+        bits += ["这一版"] if s.req is r else []
+        label = change_label(s.change)
+        if bits:
+            label = f"{label[:-1]}，{'，'.join(bits)}）" if label.endswith("）") else f"{label}（{'，'.join(bits)}）"
+        parts.append(label)
+    return "".join(f"{_spaced(x)}→ " for x in parts[:-1]) + parts[-1]
+
+
+def _read_prose(versions: dict[str, dict[str, Version]], titles: dict[str, str],
+                texts: dict[str, list[tuple[str, str]]], order: Callable[[str], tuple]) -> None:
+    """已归档变更 C 的正文里写的改名、删除（prose_events）加进 versions。候选只看 flow 块、删除块、"（删除）"小节来的版本：
+    旧名字是 C 之前有版本、C 里没有的线，新名字是 C 里有 flow 块的线——C 里有块的线不看正文（块优先）。同一条旧线在 C 里
+    认出不止一件事（改成两个名字、又改名又删除）时不下结论。"""
+    found: list[tuple[str, str, Version]] = []
+    for change, files in texts.items():
+        here = order(change)
+        old = {line: titles.get(line, line) for line, by in versions.items()
+               if change not in by and any(order(c) < here for c in by)}
+        new = {line: titles.get(line, line) for line, by in versions.items()
+               if (v := by.get(change)) is not None and v.kind == "changed" and v.req is not None}
+        if not old:
+            continue
+        events: dict[str, dict[tuple[str, str], tuple[str, str]]] = {}  # 旧线 → (kind, 新线) → (文件, 原句)
+        for file, text in files:
+            for kind, was, to, said in prose_events(text, old, new):
+                events.setdefault(was, {}).setdefault((kind, to), (file, said))
+        for was, ways in events.items():
+            if len(ways) != 1:
+                continue
+            [((kind, to), (file, said))] = ways.items()
+            req = versions[to][change].req if kind == "renamed" else None
+            found.append((was, change, Version(change, kind, req, file, to=new.get(to, ""), evidence=said)))
+    for was, change, v in found:
+        versions[was][change] = v
 
 
 def _link_later(root: Path, reqs: list[Requirement]) -> None:
@@ -562,16 +784,19 @@ def _link_later(root: Path, reqs: list[Requirement]) -> None:
 
     versions: dict[str, dict[str, Version]] = {}  # 功能线（_norm）→ 变更 → 那一版
     doing: dict[str, list[str]] = {}  # 功能线 → 进行中的变更里也写了它的变更名
+    titles: dict[str, str] = {}  # 功能线（_norm）→ 原样的标题
     for r in reqs:
         if r.source != "openspec" or not r.line.strip():
             continue
         change, line = change_of(r), _norm(r.line)
         if r.archived or change.startswith("specs/"):
+            titles.setdefault(line, r.line)
             have = versions.setdefault(line, {}).get(change)
             if have is None or have.kind != "deleted":
                 versions[line][change] = Version(change, "deleted" if r.deletes else "changed", r, r.file)
         else:
             doing.setdefault(line, []).append(change)
+    texts: dict[str, list[tuple[str, str]]] = {}  # 已归档的变更 → [(文件, 原文)]
     for path, prefix in _openspec_files(root):
         if not prefix.startswith(ARCHIVE_DIR + "/"):
             continue
@@ -579,29 +804,42 @@ def _link_later(root: Path, reqs: list[Requirement]) -> None:
             text = path.read_text(encoding="utf-8") if path.stat().st_size <= MAX_FILE else ""
         except (OSError, ValueError):
             continue
+        texts.setdefault(prefix, []).append((path.relative_to(root).as_posix(), text))
         for title in deletion_headings(text):
             line = _norm(title)
+            titles.setdefault(line, title)
             have = versions.setdefault(line, {}).get(prefix)
             if have is None or have.kind != "deleted":
                 versions[line][prefix] = Version(prefix, "deleted", None, path.relative_to(root).as_posix())
+    _read_prose(versions, titles, texts, order)
 
-    for r in archived:
-        if not r.line.strip():
+    def key(v: Version) -> tuple:
+        return (order(v.change), v.change)
+
+    for r in reqs:
+        if r.source != "openspec" or not r.line.strip() or not (r.archived or change_of(r).startswith("specs/")):
             continue
         line, mine = _norm(r.line), change_of(r)
         here = order(mine)
-        ranked = sorted(versions.get(line, {}).values(), key=lambda v: (order(v.change), v.change))
+        r.history = _history(r, versions, titles, key)
+        if not r.archived:
+            continue
+        ranked = sorted(versions.get(line, {}).values(), key=key)
         r.unordered = [change_label(v.change) for v in ranked if v.change != mine and order(v.change) == here]
-        after = [v for v in ranked if order(v.change) > here]
-        if not after:
+        chain = _walk(versions, line, here, key)
+        if not chain:
             r.also_changing = list(dict.fromkeys(doing.get(line, [])))
             continue
-        nxt = after[0]
-        top = [v for v in after if order(v.change) == order(after[-1].change)]
-        latest = top[0] if len(top) == 1 and top[0] is not nxt else None
+        nxt = chain[0][1]
+        last_line, last = chain[-1]
+        ties = [v for v in versions[last_line].values() if v is not last and order(v.change) == order(last.change)]
+        latest = last if len(chain) > 1 and not ties else None
         diffs: list[Difference] = []
         notes: list[str] = []
-        if nxt.kind == "changed" and nxt.req is not None:
+        if nxt.evidence:
+            said = nxt.evidence if len(nxt.evidence) <= 80 else nxt.evidence[:80] + "…"
+            notes.append(f"是按 {_cite(nxt.change)}的正文认出来的：「{said}」")
+        if nxt.kind in ("changed", "renamed") and nxt.req is not None:
             if nxt.req.errors:
                 notes.append(f"后来在 {_cite(nxt.change)}改过，那一版读不懂，比不了")
             elif not r.errors:
@@ -609,6 +847,58 @@ def _link_later(root: Path, reqs: list[Requirement]) -> None:
                 if not diffs:
                     notes.append(f"后来在 {_cite(nxt.change)}重画过，节点没有变化（走向的变化这里不比）")
         r.later = Later(nxt, latest, diffs, notes)
+
+
+def _walk(versions: dict[str, dict[str, Version]], line: str, after: tuple,
+          key: Callable[[Version], tuple]) -> list[tuple[str, Version]]:
+    """从功能线 line、先后 after 往后走：每一步取这条线上比当前靠后、按（先后，变更名）排第一的那一版；改名就换到新名字
+    那条线、从改名的那个变更之后接着找（新名字在那个变更里的 flow 块就是改名这一步）；删掉了就停。[(那一版所在的线, 那一版)]。"""
+    out: list[tuple[str, Version]] = []
+    while True:
+        later = [v for v in versions.get(line, {}).values() if key(v)[0] > after]
+        if not later:
+            return out
+        v = min(later, key=key)
+        out.append((line, v))
+        if v.kind == "deleted":
+            return out
+        if v.kind == "renamed":
+            line = _norm(v.to)
+        after = key(v)[0]
+
+
+def _history(r: Requirement, versions: dict[str, dict[str, Version]], titles: dict[str, str],
+             key: Callable[[Version], tuple]) -> list[HistoryStep]:
+    """r 所在的这条功能线从最早一版到最后的整条变化。最早一版：这条线最早的版本；那个变更里有别的线改名成这条线（恰好
+    一条）时接着往那条线前面找。从最早一版沿 _walk 走到底。r 不在这条链上、或者只有一步时空。"""
+    line, seen = _norm(r.line), set()
+    while line not in seen and versions.get(line):
+        seen.add(line)
+        first = min(versions[line].values(), key=key)
+        came = [was for was, by in versions.items()
+                if (v := by.get(first.change)) is not None and v.kind == "renamed" and _norm(v.to) == line]
+        if len(came) != 1:
+            break
+        line = came[0]
+    if not versions.get(line):
+        return []
+    first = min(versions[line].values(), key=key)
+    if first.kind != "changed":
+        return []
+    steps: list[HistoryStep] = []
+    prev: Requirement | None = None
+    for at, v in [(line, first), *_walk(versions, line, key(first)[0], key)]:
+        diffs = []
+        if steps and v.kind in ("changed", "renamed") and v.req is not None and prev is not None \
+                and not v.req.errors and not prev.errors:
+            diffs = design_differences(prev.items, v.req.items)
+        title = v.to if v.kind == "renamed" else v.req.line if v.kind == "changed" and v.req else titles.get(at, at)
+        steps.append(HistoryStep(v.change, "first" if not steps else v.kind, title, v.req, v.file, diffs, v.evidence))
+        if v.req is not None and not v.req.deletes:
+            prev = v.req
+    if len(steps) < 2 or not any(s.req is r for s in steps):
+        return []
+    return steps
 
 
 def _load_own(root: Path) -> list[Requirement]:

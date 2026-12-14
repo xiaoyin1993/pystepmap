@@ -482,6 +482,17 @@ def test_runs_add_list_get_paths_and_cascade(store):
     con.close()
 
 
+
+def test_run_outcomes_reads_only_test_and_outcome_of_the_asked_runs(store):
+    pid, aid = store.add_project(name="p", root="/p", config={}, analysis=analysis())
+    other, _ = store.add_project(name="q", root="/q", config={}, analysis=analysis())
+    with_tests = store.add_run(pid, new_run(analysis_id=aid))
+    without = store.add_run(pid, new_run(status="timeout", paths=None, analysis_id=aid))
+    elsewhere = store.add_run(other, new_run())
+    assert store.run_outcomes(pid, [with_tests, without, elsewhere]) == {
+        with_tests: [("tests/test_a.py::test_x", "passed")], without: []}
+    assert store.run_outcomes(pid, []) == {}
+
 def test_runs_keep_their_row_when_the_analysis_is_pruned(store):
     pid, aid = store.add_project(name="p", root="/p", config={}, analysis=analysis())
     rid = store.add_run(pid, new_run(analysis_id=aid))

@@ -12,6 +12,7 @@ import { computed, ref, watch } from 'vue'
 import { NButton, NInput, NScrollbar, NSwitch } from 'naive-ui'
 import { useElapsed, useRemaining } from '../elapsed'
 import { whenText } from '../format'
+import type { RunInfo } from '../api'
 import {
   cancelling,
   commandDialog,
@@ -34,6 +35,7 @@ import {
   running,
   runningScope,
   runs,
+  stillFailing,
   runsError,
   runSupport,
   selectedElsewhere,
@@ -66,6 +68,10 @@ import {
   liveRunningText,
   runFitsLine,
   runResultText,
+  followupDetail,
+  followupTag,
+  followupText,
+  stillFailingHead,
   runScopeTip,
   runScopeView,
   runningText,
@@ -159,6 +165,14 @@ function toggleOutput() {
 
 const STATUS_CLASS: Record<string, string> = { ok: 's-ok', tests_failed: 's-failed', error: 's-error', timeout: 's-error', cancelled: 's-muted' }
 const statusName = (s: string) => RUN_STATUS_NAME[s] ?? s
+/** 列表上的状态：失败的、没跑成的后来好了时换成"后来都过了""后来跑成了"（灰） */
+const runTag = (r: RunInfo) => followupTag(r) ?? statusName(r.status)
+const runTagClass = (r: RunInfo) => (followupTag(r) ? 's-muted' : (STATUS_CLASS[r.status] ?? 's-muted'))
+// 后来怎么样了写在结果前面：右栏窄，结果长了会被截掉，这句要看得见；完整的一行在悬停里
+const runLineText = (r: RunInfo) => (followupText(r) ? `${followupText(r)} · ${runResultText(r)}` : runResultText(r))
+/** "最近的运行"顶上一行：现在还没过的测试（能展开看是哪些） */
+const failHead = computed(() => stillFailingHead(stillFailing.value, runs.value))
+const showStill = ref(false)
 
 function pickTest(test: string) {
   void selectTest(selectedTest.value === test ? null : test)
@@ -289,6 +303,19 @@ watch(
           <!-- 最近的运行（全量的、只跑一条线的） -->
           <section class="d-sec">
             <h3>最近的运行 <span class="d-n">{{ runs.length }}</span></h3>
+            <p v-if="failHead" class="rp-still" :class="{ bad: stillFailing.count > 0 }">
+              {{ failHead }}
+              <button v-if="stillFailing.count > 0" class="d-link" :aria-expanded="showStill" @click="showStill = !showStill">
+                {{ showStill ? '收起' : '展开' }}
+              </button>
+            </p>
+            <ul v-if="showStill && stillFailing.count > 0" class="rp-still-list">
+              <li v-for="t in stillFailing.tests" :key="t.test">
+                <button class="rp-still-test" :title="`${t.test}（在运行 #${t.run} 里失败）`" @click="selectRun(t.run)">{{ testName(t.test).name }}</button>
+                <span class="rp-run-when">#{{ t.run }}</span>
+              </li>
+              <li v-if="stillFailing.count > stillFailing.tests.length" class="rp-grey">还有 {{ stillFailing.count - stillFailing.tests.length }} 个没列出来</li>
+            </ul>
             <ul v-if="runs.length" class="rp-runs">
               <li v-for="r in runs" :key="r.id">
                 <button
@@ -297,7 +324,7 @@ watch(
                   :aria-pressed="r.id === selectedRun"
                   @click="selectRun(r.id)"
                 >
-                  <span class="rp-status" :class="STATUS_CLASS[r.status] ?? 's-muted'">{{ statusName(r.status) }}</span>
+                  <span class="rp-status" :class="runTagClass(r)">{{ runTag(r) }}</span>
                   <span
                     class="rp-scope"
                     :class="`k-${scopeOf(r).kind}`"
@@ -305,7 +332,7 @@ watch(
                     >{{ scopeOf(r).label }}</span
                   >
                   <span class="rp-run-when">#{{ r.id }} · {{ whenText(r.finished_at) }}</span>
-                  <span class="rp-run-result">{{ runResultText(r) }}</span>
+                  <span class="rp-run-result" :title="runLineText(r)">{{ runLineText(r) }}</span>
                 </button>
               </li>
             </ul>
@@ -336,6 +363,7 @@ watch(
             <section class="d-sec">
               <h3>运行 #{{ run.id }} <span class="d-n">{{ whenText(run.finished_at) }}</span></h3>
               <p class="rp-result">{{ runResultText(run) }}</p>
+              <p v-if="followupDetail(run)" class="rp-grey">{{ followupDetail(run) }}</p>
               <p v-if="runScopedHere" class="rp-grey">{{ scopedNote }}</p>
               <p v-if="run.summary.note" class="rp-note">{{ run.summary.note }}</p>
               <div v-if="verify && verify.kind === 'ok'" class="rp-verify v-ok"><Icon name="ok" :size="13" :stroke="2.4" />{{ verify.text }}</div>
@@ -877,6 +905,46 @@ watch(
   border: 1px solid var(--panel-line);
   border-radius: 6px;
   white-space: pre;
+}
+/* 最近的运行顶上：现在还没过的测试（红）/ 失败过的后来都过了（灰） */
+.rp-still {
+  margin: -2px 0 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.rp-still.bad {
+  color: var(--failed);
+}
+.rp-still .d-link {
+  margin-left: 6px;
+}
+.rp-still-list {
+  list-style: none;
+  margin: -4px 0 10px;
+  padding: 0 0 0 10px;
+  border-left: 2px solid color-mix(in srgb, var(--failed) 40%, transparent);
+}
+.rp-still-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+.rp-still-test {
+  all: unset;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--text-soft);
+}
+.rp-still-test:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+.rp-still-test:focus-visible {
+  outline: 2px solid var(--task-soft);
 }
 .rp-old-folded {
   margin: 10px 0 0;

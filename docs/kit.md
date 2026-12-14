@@ -38,8 +38,8 @@ uv run pystepmap analyze examples/transfer -o /tmp/transfer.json
 ```
 
 另附 `kit/openspec/flow-rules.yaml`：给使用 OpenSpec 的项目贴进 `openspec/config.yaml` 的规则（修改编排函数的变更
-必须列出流程变化，design.md 里把改完之后的流程写成 `flow` 代码块，任务清单里必须有"检查零违规"、"重新生成流程图"和"对照
-设计的流程"三项）。pystepmap 自己的开发不强制使用 OpenSpec。
+必须列出流程变化，design.md 里把改完之后的流程写成 `flow` 代码块；删掉一条功能线写一个只有两行的删除块；改了功能线的
+标题时在提案里写一句「旧标题」改名为「新标题」；任务清单里必须有"检查零违规"、"重新生成流程图"和"对照设计的流程"三项）。pystepmap 自己的开发不强制使用 OpenSpec。
 
 ## 装进别的项目：`pystepmap kit install`
 

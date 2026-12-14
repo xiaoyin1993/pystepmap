@@ -1123,6 +1123,46 @@ code {
   gap: 4px 14px;
   margin: -4px 0 10px;
 }
+/* 这条功能线的变化：日期、变更名、做了什么、加减了几个节点、跳过去 */
+.rq-history li {
+  display: grid;
+  grid-template-columns: 38px auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+}
+.rq-h-date {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.rq-h-name {
+  min-width: 0;
+  max-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+}
+.rq-h-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rq-h-delta {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.rq-h-here {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.rq-history .rq-h-current .rq-h-what {
+  font-weight: 600;
+}
+.rq-history .rq-h-now {
+  border-top: 1px dashed var(--surface-line);
+  padding-top: 4px;
+}
 .rq-errors li {
   color: #f19a9a;
   overflow-wrap: anywhere;

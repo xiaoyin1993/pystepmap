@@ -4,7 +4,7 @@
 // 走到过的节点亮、别的暗）和进度的说明文字（liveCountParts 等）也在这里。
 // 时间：一个节点的耗时含它调用的函数（return f() 的时间算在步骤上，结局没有）；耗时为 0 的节点只写次数。
 
-import type { LineTestState, LiveProgress, RunInfo, RunningInfo, RunPathsJson, TestRow, UncoveredJson } from './api'
+import type { LineTestState, LiveProgress, RunInfo, RunningInfo, RunPathsJson, StillFailing, TestRow, UncoveredJson } from './api'
 import { drillTargets, type ChangeStop } from './diffview'
 import { buildLineView, drillChainOf, drillSteps, setOpen, type CollapseOptions } from './graph'
 import type { CardView, EdgeView, FlowLine, FunctionGraph, LineTask, LineView, Point, ProjectGraph, ViewState } from './graph'
@@ -352,6 +352,39 @@ export function runResultText(run: RunInfo): string {
     default:
       return run.status
   }
+}
+
+/** 运行列表上的状态标签：失败的测试后来都过了、没跑成的后来跑成了时换成这一句（灰）；别的 null（照旧写状态） */
+export function followupTag(run: RunInfo): string | null {
+  if (run.after?.state === 'fixed') return '后来都过了'
+  if (run.after?.state === 'ran') return '后来跑成了'
+  return null
+}
+
+/** 运行列表上结果后面接的一句：到 #N 都过了 / 还有 N 个没过 / 后来 #N 跑成了；没有时空 */
+export function followupText(run: RunInfo): string {
+  const a = run.after
+  if (!a) return ''
+  if (a.state === 'open') return a.open_count > 0 ? `还有 ${a.open_count} 个没过` : ''
+  return a.state === 'fixed' ? `到 #${a.by} 都过了` : `后来 #${a.by} 跑成了`
+}
+
+/** 选中一次运行时结果下面的一句 */
+export function followupDetail(run: RunInfo): string {
+  const a = run.after
+  if (!a) return ''
+  if (a.state === 'open') return a.open_count > 0 ? `其中 ${a.open_count} 个之后还没过` : ''
+  return a.state === 'fixed' ? `这 ${run.summary.failed + run.summary.errors} 个失败的测试到 #${a.by} 都过了` : `后来 #${a.by} 跑成了`
+}
+
+/** "最近的运行"顶上一行：现在还没过的测试几个（在哪次运行里失败的）；都过了时说一句；从没失败过时空 */
+export function stillFailingHead(sf: StillFailing, runs: RunInfo[]): string {
+  if (sf.count > 0) {
+    const ids = [...new Set(sf.tests.map((t) => t.run))].sort((a, b) => b - a)
+    const where = ids.length > 1 ? `运行 #${ids[0]} 等 ${ids.length} 次` : ids.length ? `运行 #${ids[0]}` : ''
+    return `现在还没过的测试：${sf.count} 个${where ? `（${where}）` : ''}`
+  }
+  return runs.some((r) => r.after?.state === 'fixed') ? '失败过的测试后来都过了' : ''
 }
 
 const PHASE_TEXT: Record<string, string> = { preparing: '准备中', analyzing: '正在先分析', testing: '正在跑测试', processing: '正在整理结果' }
