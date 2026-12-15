@@ -132,8 +132,10 @@ export interface HistoryRow {
   delta: string
   /** 悬停：差异的原文；从正文认出来的另起一行给原句 */
   tip: string
-  /** 点"看那一版"跳到的需求；找不到时 null */
+  /** 点按钮跳到的需求；找不到时 null */
   target: Requirement | null
+  /** 按钮上的字：看那一版；删掉的那一步跳到的是那个变更（那里没有这条线的一版），写"打开那个变更" */
+  link: string
   /** 就是正在看的这一版 */
   current: boolean
 }
@@ -156,6 +158,7 @@ export function historyRows(r: Requirement, reqs: Requirement[]): HistoryRow[] {
       delta: [added ? `+${added}` : '', removed ? `−${removed}` : ''].filter(Boolean).join(' '),
       tip: tip.filter(Boolean).join('\n'),
       target: s.id ? findReq(reqs, s.id) : null,
+      link: s.kind === 'deleted' ? '打开那个变更' : '看那一版',
       current: s.current,
     }
   })

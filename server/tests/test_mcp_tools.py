@@ -1178,7 +1178,11 @@ def test_project_status_names_the_tests_that_still_fail(example, store):
     many = add("tests_failed", [(f"tests/test_b.py::test_{i}", "failed") for i in range(6)])
     section = t.project_status().split("## 测试运行", 1)[1]
     assert (f"现在还没过的测试 7 个：test_0、test_1、test_2、test_3、test_4等 7 个（运行 #{many} 等 2 次）") in section
-    add("ok", [("tests/test_a.py::test_x", "passed"), *((f"tests/test_b.py::test_{i}", "passed") for i in range(6))])
+    lots = add("tests_failed", [(f"tests/test_c.py::test_{i:02d}", "failed") for i in range(50)])
+    section = t.project_status().split("## 测试运行", 1)[1]
+    assert f"等 57 个（运行 #{lots} 等 3 次）" in section  # 列出来的 50 个都在最新那次，次数按全部的算
+    add("ok", [("tests/test_a.py::test_x", "passed"), *((f"tests/test_b.py::test_{i}", "passed") for i in range(6)),
+               *((f"tests/test_c.py::test_{i:02d}", "passed") for i in range(50))])
     assert "现在还没过的测试" not in t.project_status()
 
 def test_project_status_does_not_call_a_run_without_records_verified(example, store):
@@ -1632,6 +1636,8 @@ def test_get_requirement_shows_the_line_history_in_one_line(example):
     assert "这条功能线的变化：a（2026-01-01，这一版）→ b（2026-01-02，改名为「账户转账」）" in one
     assert "后来：后来在 b（2026-01-02）里改名为「账户转账」" in one
     assert "注意：是按 b（2026-01-02）的正文认出来的：「「按余额转账」改名为「账户转账」」" in one
+    listed = t.list_requirements()
+    assert "    后来在 b（2026-01-02）里改名为「账户转账」（get_requirement archive/2026-01-02-b 看那一版）" in listed
 
 def test_openspec_instructions_say_how_to_delete_a_line_and_to_redraw_when_the_flow_or_titles_change():
     from pystepmap_server.mcp_server import _OPENSPEC_REQUIREMENTS

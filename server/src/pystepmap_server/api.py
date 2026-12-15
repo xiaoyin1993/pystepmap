@@ -57,10 +57,11 @@
                                                     409 busy 正在分析或运行测试
     GET    /api/projects/{id}/runs[?live_line=<功能线 sid>]
                                                     {"running": null | {started_at, seconds, phase, progress?}, "runs":
-                                                    [运行，新的在前], "still_failing": {"tests": [{test, run}], "count"},
+                                                    [运行，新的在前], "still_failing": {"tests": [{test, run}], "count", "runs"},
                                                     "last_failure": null | {title, reason, code, at}}；每个运行多一个
                                                     after：后来怎么样了（有失败的、没跑成的才有，别的为 null；见
-                                                    followup.py）；still_failing：现在还没过的测试（最多 50 个）；
+                                                    followup.py）；still_failing：现在还没过的测试（最多 50 个）、总数、
+                                                    它们分布在几次运行里（按全部的算）；
                                                     progress 只在测试命令跑着（phase testing）时有，见下"运行中的进度"
     POST   /api/projects/{id}/runs/cancel           200 {"cancelling": true}（测试命令在跑：结束它）；运行前的重新分析
                                                     期间 200 {"cancelling": true, "note": "正在重新分析，分析完就停"}；
@@ -792,7 +793,7 @@ def create_api(store: Store) -> FastAPI:
         runs = store.list_runs(project_id)
         later = followups_for(store, project_id, runs)
         return {"running": now, "runs": [{**r, "after": later.after.get(r["id"])} for r in runs],
-                "still_failing": {"tests": later.still_failing, "count": later.count},
+                "still_failing": {"tests": later.still_failing, "count": later.count, "runs": later.runs},
                 "last_failure": runner.last_failure(home, project_id)}
 
     @api.post("/projects/{project_id}/runs/cancel")

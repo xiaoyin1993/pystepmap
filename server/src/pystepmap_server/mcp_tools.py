@@ -891,8 +891,8 @@ class Tools:
             return []
         names = "、".join(x["test"].rsplit("::", 1)[-1] for x in later.still_failing[:5])
         more = f"等 {later.count} 个" if later.count > 5 else ""
-        runs_in = sorted({x["run"] for x in later.still_failing}, reverse=True)
-        where = f"运行 #{runs_in[0]}" + (f" 等 {len(runs_in)} 次" if len(runs_in) > 1 else "")
+        newest = max(x["run"] for x in later.still_failing)  # 次数按全部还没过的算（later.runs），不只列出来的
+        where = f"运行 #{newest}" + (f" 等 {later.runs} 次" if later.runs > 1 else "")
         return [f"现在还没过的测试 {later.count} 个：{names}{more}（{where}）"]
 
     def _merged_counts(self, v: _View) -> list[str]:
@@ -1518,7 +1518,8 @@ class Tools:
                 continue
             if r.later is not None:  # 后来的变更又动过这条线：只说是哪个变更，不和现在的代码比
                 n = r.later.next
-                see = f"（get_requirement {n.req.id} 看那一版）" if n.kind == "changed" and n.req is not None and n.req.id else ""
+                see = (f"（get_requirement {n.req.id} 看那一版）" if n.kind in ("changed", "renamed")
+                       and n.req is not None and n.req.id else "")
                 out.append(f"    {rq.later_text(r)}{see}")
                 continue
             cmp = rq.compare(r, v.graph)

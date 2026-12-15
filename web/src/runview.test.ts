@@ -301,11 +301,13 @@ describe('运行的说明文字', () => {
     expect(followupDetail(fixed)).toBe('这 2 个失败的测试到 #16 都过了')
     expect(followupDetail({ ...fixed, summary: { ...fixed.summary, errors: 1 } })).toBe('这 3 个失败的测试到 #16 都过了')
     expect([open, ran, info()].map(followupDetail)).toEqual(['其中 2 个之后还没过', '后来 #15 跑成了', ''])
-    expect(stillFailingHead({ tests: [{ test: 't::a', run: 17 }, { test: 't::b', run: 17 }], count: 2 }, [open])).toBe('现在还没过的测试：2 个（运行 #17）')
-    expect(stillFailingHead({ tests: [{ test: 't::a', run: 17 }, { test: 't::c', run: 12 }], count: 2 }, [])).toBe('现在还没过的测试：2 个（运行 #17 等 2 次）')
-    expect(stillFailingHead({ tests: [], count: 0 }, [fixed])).toBe('失败过的测试后来都过了')
-    expect(stillFailingHead({ tests: [], count: 0 }, [ran])).toBe('')
-    expect(stillFailingHead({ tests: [], count: 0 }, [])).toBe('')
+    expect(stillFailingHead({ tests: [{ test: 't::a', run: 17 }, { test: 't::b', run: 17 }], count: 2, runs: 1 }, [open])).toBe('现在还没过的测试：2 个（运行 #17）')
+    expect(stillFailingHead({ tests: [{ test: 't::a', run: 17 }, { test: 't::c', run: 12 }], count: 2, runs: 2 }, [])).toBe('现在还没过的测试：2 个（运行 #17 等 2 次）')
+    // 只列了 50 个、都在 #17：几次按后端数的全部算
+    expect(stillFailingHead({ tests: [{ test: 't::a', run: 17 }], count: 60, runs: 3 }, [])).toBe('现在还没过的测试：60 个（运行 #17 等 3 次）')
+    expect(stillFailingHead({ tests: [], count: 0, runs: 0 }, [fixed])).toBe('失败过的测试后来都过了')
+    expect(stillFailingHead({ tests: [], count: 0, runs: 0 }, [ran])).toBe('')
+    expect(stillFailingHead({ tests: [], count: 0, runs: 0 }, [])).toBe('')
   })
 
   it('跑完的："12 通过、1 失败，用时 3.2 秒"；跳过、出错有才写', () => {

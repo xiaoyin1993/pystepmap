@@ -740,7 +740,7 @@ describe('测试运行', () => {
     expect(r.runs[1]).toMatchObject({ id: 2, status: 'weird', exit_code: null, paths_size: null, command: '' })
     expect(r.runs[1].summary).toMatchObject({ tests: 0, verify: null, coverage: null, mismatch_list: [], note: '' })
     const empty = await fakeFetch(() => json({ running: null, runs: [] })).api.listRuns('p')
-    expect(empty).toEqual({ running: null, runs: [], last_failure: null, still_failing: { tests: [], count: 0 } })
+    expect(empty).toEqual({ running: null, runs: [], last_failure: null, still_failing: { tests: [], count: 0, runs: 0 } })
   })
 
   it('列运行：每个运行后来怎么样了、现在还没过的测试；认不出的 after 当作没有', async () => {
@@ -753,7 +753,7 @@ describe('测试运行', () => {
         { ...RUN, id: 1, after: { state: 'open' } },
         { ...RUN, id: 0, after: { state: 'weird', by: 1 } },
       ],
-      still_failing: { tests: [{ test: 't::a', run: 3 }, { test: 5 }], count: 3 },
+      still_failing: { tests: [{ test: 't::a', run: 3 }, { test: 5 }], count: 3, runs: 2 },
     }
     const r = await fakeFetch(() => json(body)).api.listRuns('p')
     expect(r.runs.map((x) => x.after)).toEqual([
@@ -763,7 +763,7 @@ describe('测试运行', () => {
       { state: 'open', open: [], open_count: 0 },
       null,
     ])
-    expect(r.still_failing).toEqual({ tests: [{ test: 't::a', run: 3 }], count: 3 })
+    expect(r.still_failing).toEqual({ tests: [{ test: 't::a', run: 3 }], count: 3, runs: 2 })
   })
 
   it('运行中的进度：GET …/runs?live_line=<功能线 sid> 时带上这条线；progress 按字段读，缺的补空值；旧版后端没有 progress 时为 null', async () => {

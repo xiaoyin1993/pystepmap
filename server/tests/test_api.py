@@ -800,7 +800,7 @@ def test_run_needs_a_command_and_a_confirmation_then_runs_in_the_background(clie
         msg = error_of(r, 409)
         assert r.json()["code"] == "confirm" and r.json()["command"] == PYTEST and r.json()["root"] == str(example["root"])
         assert f"会在你的项目目录（{example['root']}）里执行" in msg and "真的访问" in msg
-    assert client.get(runs).json() == {"running": None, "runs": [], "still_failing": {"tests": [], "count": 0}, "last_failure": None}
+    assert client.get(runs).json() == {"running": None, "runs": [], "still_failing": {"tests": [], "count": 0, "runs": 0}, "last_failure": None}
     r = client.post(runs, json={"confirm": True, "command": PYTEST})
     assert r.status_code == 202 and r.json() == {"run": "started"}
     assert client.get(f"/api/projects/{pid}/test-command").json()["confirmed"] is True
@@ -1423,12 +1423,12 @@ def test_runs_say_what_became_of_each_failure(client, example):
     failed = add("tests_failed", "failed")
     d = client.get(f"/api/projects/{pid}/runs").json()
     assert d["runs"][0]["after"] == {"state": "open", "open": ["t::a"], "open_count": 1}
-    assert d["still_failing"] == {"tests": [{"test": "t::a", "run": failed}], "count": 1}
+    assert d["still_failing"] == {"tests": [{"test": "t::a", "run": failed}], "count": 1, "runs": 1}
     passed = add("ok", "passed")
     d = client.get(f"/api/projects/{pid}/runs").json()
     by = {r["id"]: r for r in d["runs"]}
     assert by[failed]["after"] == {"state": "fixed", "by": passed} and by[passed]["after"] is None
-    assert d["still_failing"] == {"tests": [], "count": 0}
+    assert d["still_failing"] == {"tests": [], "count": 0, "runs": 0}
 
 # ---------- 只跑一条功能线的测试、MCP 的开关 ----------
 

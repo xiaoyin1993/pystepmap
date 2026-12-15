@@ -337,6 +337,8 @@ export type RunAfter = { state: 'fixed' | 'ran'; by: number } | { state: 'open';
 export interface StillFailing {
   tests: { test: string; run: number }[]
   count: number
+  /** 全部还没过的测试（不只列出来的）分布在几次运行里 */
+  runs: number
 }
 
 /**
@@ -1075,7 +1077,7 @@ function parseStillFailing(v: unknown): StillFailing {
     .filter(isObject)
     .filter((x) => typeof x.test === 'string' && x.test && typeof x.run === 'number')
     .map((x) => ({ test: x.test as string, run: x.run as number }))
-  return { tests, count: count(d.count) }
+  return { tests, count: count(d.count), runs: count(d.runs) }
 }
 
 /** 运行的 scope：没有、不是对象、没有 line 时当作全量运行（null） */

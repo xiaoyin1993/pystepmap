@@ -11,7 +11,7 @@
   只跑一条线、命令行的部分运行）、命令一样、跑的是同一条线的运行 → {"state": "ran", "by": 那次}；没有 → {"state": "open"}。
   只比命令不够：平台上只跑一条线时存的命令和全量的一样。
 现在还没过的测试：所有有失败的运行里还没过的，按测试 id 去重、记最近一次失败的运行，按运行从新到旧、同一次按测试 id 排，
-最多 50 个，另给总数。运行存下之后不再变：按（库，项目，运行 id 的列表）缓存最近几份结果。
+最多 50 个，另给总数、这些测试分布在几次运行里（按全部的算，不只列出来的）。运行存下之后不再变：按（库，项目，运行 id 的列表）缓存最近几份结果。
 
 只导入 store、merged（MCP 进程也用它：不能带进测试运行器）。
 """
@@ -38,6 +38,7 @@ class Followups:
     after: dict[int, dict] = field(default_factory=dict)  # 运行 id → 后来怎么样了（只有有失败的、没跑成的运行）
     still_failing: list[dict] = field(default_factory=list)  # [{"test", "run"}]，最多 MAX_STILL 个
     count: int = 0  # 现在还没过的测试一共几个
+    runs: int = 0  # 它们（全部，不只列出来的）最近一次失败分布在几次运行里
 
 
 def _settles(t: str, run: dict, results: dict[str, str]) -> bool:
@@ -93,6 +94,7 @@ def followups(runs: list[dict], outcomes: dict[int, list[tuple[str, str]]]) -> F
     rows = sorted(newest.items(), key=lambda x: (-x[1], x[0]))
     out.still_failing = [{"test": t, "run": r} for t, r in rows[:MAX_STILL]]
     out.count = len(rows)
+    out.runs = len({r for _, r in rows})
     return out
 
 

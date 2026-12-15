@@ -410,6 +410,14 @@ describe('这条功能线的变化', () => {
     ])
     expect(historyRows({ ...b, history: [step({ kind: 'first' })] }, [b])).toEqual([])
   })
+
+  it('删掉的那一步跳过去的是那个变更（那里没有这条线的一版），按钮写"打开那个变更"', () => {
+    const rows = historyRows({ ...a, history: [
+      step({ change: a.id, kind: 'first', title: '自动退款', id: a.id, current: true }),
+      step({ change: b.id, kind: 'deleted', title: '自动退款', id: b.id }),
+    ] }, [a, b])
+    expect(rows.map((x) => [x.target, x.link])).toEqual([[a, '看那一版'], [b, '打开那个变更']])
+  })
 })
 
 describe('已归档：后来被哪个变更改掉了', () => {

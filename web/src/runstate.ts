@@ -92,7 +92,7 @@ export const testCommand = shallowRef<TestCommand | null>(null)
 /** 最近的几次运行，新的在前 */
 export const runs = shallowRef<RunInfo[]>([])
 /** 现在还没过的测试（失败过、之后没有一次运行说明它好了）；跟 runs 一起更新 */
-export const stillFailing = shallowRef<StillFailing>({ tests: [], count: 0 })
+export const stillFailing = shallowRef<StillFailing>({ tests: [], count: 0, runs: 0 })
 /** 正在跑的那次；没有时 null */
 export const running = shallowRef<RunningInfo | null>(null)
 /** 收到 running 的时刻（本机毫秒）：界面在两次查询之间自己走秒 */
@@ -313,7 +313,7 @@ function reset() {
   runsError.value = ''
   testCommand.value = null
   runs.value = []
-  stillFailing.value = { tests: [], count: 0 }
+  stillFailing.value = { tests: [], count: 0, runs: 0 }
   running.value = null
   runningUnknown.value = false
   pollFailures = 0

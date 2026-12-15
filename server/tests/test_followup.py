@@ -86,6 +86,13 @@ def test_open_tests_and_the_still_failing_list_are_capped():
     assert f.count == 60 and len(f.still_failing) == 50 and f.still_failing[0] == {"test": "t.py::x00", "run": 1}
 
 
+def test_how_many_runs_the_still_failing_tests_are_in_counts_all_of_them_not_only_the_listed():
+    runs = [run(3), run(2), run(1)]
+    oc = {3: [(f"t.py::a{i:02d}", "failed") for i in range(50)], 2: [("t.py::b", "failed")], 1: [("t.py::c", "failed")]}
+    f = followups(runs, oc)
+    assert (f.count, len(f.still_failing), {x["run"] for x in f.still_failing}, f.runs) == (52, 50, {3}, 3)
+
+
 def _new(status: str, tests: list[dict] | None) -> NewRun:
     return NewRun(analysis_id=None, started_at="t0", finished_at="t1", command="pytest -q", status=status,
                   exit_code=0, summary={"tests": len(tests or [])}, tests=tests, paths=None)

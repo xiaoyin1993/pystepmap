@@ -664,6 +664,19 @@ def test_history_ends_at_a_deletion_and_is_empty_for_a_single_version(tmp_path):
     assert found["archive/2026-01-03-c"].history == [] and rq.history_text(found["archive/2026-01-03-c"]) == ""
 
 
+def test_a_line_deleted_and_made_again_has_its_own_history_from_where_it_was_made_again(tmp_path):
+    archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
+    archived(tmp_path, "archive/2026-01-02-b", "```flow\n功能线：订单退款\n删除\n```\n")
+    archived(tmp_path, "archive/2026-01-03-c", flow_md("订单退款", REFUND_LATER))
+    archived(tmp_path, "archive/2026-01-04-d", flow_md("订单退款和补偿") + "「订单退款」改名为「订单退款和补偿」\n")
+    found = by_id(tmp_path)
+    again = [("archive/2026-01-03-c", "first"), ("archive/2026-01-04-d", "renamed")]
+    assert [(s.change, s.kind) for s in found["archive/2026-01-03-c"].history] == again
+    assert [(s.change, s.kind) for s in found["archive/2026-01-04-d"].history] == again
+    assert [(s.change, s.kind) for s in found["archive/2026-01-01-a"].history] == [
+        ("archive/2026-01-01-a", "first"), ("archive/2026-01-02-b", "deleted")]  # 删掉之前的那条到删掉为止
+
+
 def test_a_long_sentence_is_cut_in_the_note_and_specs_get_the_history_too(tmp_path):
     archived(tmp_path, "archive/2026-01-01-a", flow_md("订单退款"))
     archived(tmp_path, "archive/2026-01-02-b", flow_md("订单退款和补偿")

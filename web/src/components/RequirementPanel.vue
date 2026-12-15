@@ -147,7 +147,7 @@ watch(
               <span class="rq-h-name" :title="h.name">{{ h.name }}</span>
               <span class="rq-h-what">{{ h.what }}<span v-if="h.delta" class="rq-h-delta">{{ h.delta }}</span></span>
               <span v-if="h.current" class="rq-h-here">这一版</span>
-              <button v-else-if="h.target" class="d-link" @click="selectRequirement(reqKeyOf(h.target))">看那一版</button>
+              <button v-else-if="h.target" class="d-link" @click="selectRequirement(reqKeyOf(h.target))">{{ h.link }}</button>
               <span v-else />
             </li>
             <li v-if="now" class="rq-h-now">

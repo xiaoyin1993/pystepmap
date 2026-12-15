@@ -451,11 +451,15 @@ def _name_at(flat: str, pos: int, names: list[str]) -> str:
     return name if name and (end == len(flat) or flat[end] in _QUOTES + _PUNCT) else ""
 
 
+_CLAUSE_END = re.compile(f"[{re.escape(_PUNCT)}]")
+
+
 def _clause(text: str, names: list[str]) -> str:
-    """text 按标点切开的最后一小句，去掉引号和候选名字（名字里的"不"不当否定）。"""
-    last = re.split(f"[{re.escape(_PUNCT)}]", text)[-1]
-    for name in sorted(names, key=len, reverse=True):
-        last = last.replace(name, "")
+    """text 按标点切开的最后一小句，去掉引号和候选名字（names 要长的在前；名字里的"不"不当否定）。"""
+    last = _CLAUSE_END.split(text)[-1]
+    for name in names:
+        if name in last:
+            last = last.replace(name, "")
     return "".join(c for c in last if c not in _QUOTES)
 
 
@@ -494,7 +498,9 @@ def prose_events(text: str, old: dict[str, str], new: dict[str, str]) -> list[tu
     删除：一句里"删掉功能线「旧名字」"（_deleted）；或者只写了"删除一条功能线："（说删除的词后面只有冒号）的段落下面，顶格的
     列表项里恰好一个旧名字、是这一项第一个提到的名字、没说保留 / 不动、没说步骤判断这些——引子说了几条（一条、两条……）而认出来的
     条数不一样时都不算。缩进的子项不当要删的线，也不打断引子；下一个段落或标题结束引子。"""
-    names = [n for n in {**old, **new} if n]
+    whole = _plain(text)
+    # 这份正文里出现过的候选名字（长的在前）：之后每一段只找它们。一段的写法（_plain）是整篇写法的一部分，不会漏
+    names = sorted((n for n in {**old, **new} if n and n in whole), key=len, reverse=True)
     out: list[tuple[str, str, str, str]] = []
     lead: tuple[int | None, list[tuple[str, str, str, str]]] | None = None  # 引子说了几条、下面认出来的
 
@@ -743,10 +749,11 @@ def _read_prose(versions: dict[str, dict[str, Version]], titles: dict[str, str],
     旧名字是 C 之前有版本、C 里没有的线，新名字是 C 里有 flow 块的线——C 里有块的线不看正文（块优先）。同一条旧线在 C 里
     认出不止一件事（改成两个名字、又改名又删除）时不下结论。"""
     found: list[tuple[str, str, Version]] = []
+    since = {line: min(map(order, by)) for line, by in versions.items() if by}  # 每条线最早一版的先后
     for change, files in texts.items():
         here = order(change)
         old = {line: titles.get(line, line) for line, by in versions.items()
-               if change not in by and any(order(c) < here for c in by)}
+               if change not in by and line in since and since[line] < here}
         new = {line: titles.get(line, line) for line, by in versions.items()
                if (v := by.get(change)) is not None and v.kind == "changed" and v.req is not None}
         if not old:
@@ -774,13 +781,19 @@ def _link_later(root: Path, reqs: list[Requirement]) -> None:
     if not archived:
         return
     times = archive_times(root)
+    orders: dict[str, tuple] = {}  # 变更 → 先后（同一次载入里一个变更只算一次）
 
     def order(change: str) -> tuple:
+        if (have := orders.get(change)) is not None:
+            return have
         if not change.startswith(ARCHIVE_DIR + "/"):
-            return (1, "", 0.0)  # specs/：比所有归档都新
-        name = change.split("/", 1)[1]
-        m = _DATED.match(name)
-        return (0, m.group(1) if m else "", 0.0 if times is None else times.get(name, math.inf))
+            found: tuple = (1, "", 0.0)  # specs/：比所有归档都新
+        else:
+            name = change.split("/", 1)[1]
+            m = _DATED.match(name)
+            found = (0, m.group(1) if m else "", 0.0 if times is None else times.get(name, math.inf))
+        orders[change] = found
+        return found
 
     versions: dict[str, dict[str, Version]] = {}  # 功能线（_norm）→ 变更 → 那一版
     doing: dict[str, list[str]] = {}  # 功能线 → 进行中的变更里也写了它的变更名
@@ -816,12 +829,18 @@ def _link_later(root: Path, reqs: list[Requirement]) -> None:
     def key(v: Version) -> tuple:
         return (order(v.change), v.change)
 
+    chains: dict[tuple[str, str], list[HistoryStep]] = {}
+    into: dict[tuple[str, str], list[str]] = {}
+    for was, by in versions.items():
+        for v in by.values():
+            if v.kind == "renamed":
+                into.setdefault((_norm(v.to), v.change), []).append(was)
     for r in reqs:
         if r.source != "openspec" or not r.line.strip() or not (r.archived or change_of(r).startswith("specs/")):
             continue
         line, mine = _norm(r.line), change_of(r)
         here = order(mine)
-        r.history = _history(r, versions, titles, key)
+        r.history = _history(r, versions, titles, key, into, chains)
         if not r.archived:
             continue
         ranked = sorted(versions.get(line, {}).values(), key=key)
@@ -867,24 +886,45 @@ def _walk(versions: dict[str, dict[str, Version]], line: str, after: tuple,
         after = key(v)[0]
 
 
+def _first_since_deleted(by: dict[str, Version], upto: tuple, key: Callable[[Version], tuple]) -> Version | None:
+    """一条线在 upto（含）之前的版本里，最后一次删掉之后的第一版（删掉过又用同一个名字建出来的线从重建的那一版算起）。"""
+    ranked = sorted((v for v in by.values() if key(v) <= upto), key=key)
+    cut = max((i + 1 for i, v in enumerate(ranked) if v.kind == "deleted" and key(v) < upto), default=0)
+    return ranked[cut] if cut < len(ranked) else None
+
+
 def _history(r: Requirement, versions: dict[str, dict[str, Version]], titles: dict[str, str],
-             key: Callable[[Version], tuple]) -> list[HistoryStep]:
-    """r 所在的这条功能线从最早一版到最后的整条变化。最早一版：这条线最早的版本；那个变更里有别的线改名成这条线（恰好
-    一条）时接着往那条线前面找。从最早一版沿 _walk 走到底。r 不在这条链上、或者只有一步时空。"""
+             key: Callable[[Version], tuple], into: dict[tuple[str, str], list[str]],
+             cache: dict[tuple[str, str], list[HistoryStep]]) -> list[HistoryStep]:
+    """r 所在的这条功能线从最早一版到最后的整条变化。最早一版：r 这一版之前、这条线最后一次删掉之后的第一版；那个变更里有
+    别的线改名成这条线（恰好一条）时接着往那条线前面找。从最早一版沿 _walk 走到底。r 不在这条链上、或者只有一步时空。
+    into：（新名字的线，变更）→ 在那个变更里改名成它的旧线。cache：同一次载入里按（最早一版的线，变更）存走出来的链，
+    同一条链上的需求共用。"""
     line, seen = _norm(r.line), set()
-    while line not in seen and versions.get(line):
-        seen.add(line)
-        first = min(versions[line].values(), key=key)
-        came = [was for was, by in versions.items()
-                if (v := by.get(first.change)) is not None and v.kind == "renamed" and _norm(v.to) == line]
-        if len(came) != 1:
-            break
-        line = came[0]
-    if not versions.get(line):
+    mine = versions.get(line, {}).get(change_of(r))
+    if mine is None:
         return []
-    first = min(versions[line].values(), key=key)
+    upto = key(mine)
+    while True:
+        seen.add(line)
+        first = _first_since_deleted(versions[line], upto, key)
+        if first is None:
+            return []
+        came = into.get((line, first.change), [])
+        if len(came) != 1 or came[0] in seen:
+            break
+        line, upto = came[0], key(versions[came[0]][first.change])
     if first.kind != "changed":
         return []
+    if (line, first.change) not in cache:
+        cache[line, first.change] = _steps(line, first, versions, titles, key)
+    steps = cache[line, first.change]
+    return list(steps) if any(s.req is r for s in steps) else []
+
+
+def _steps(line: str, first: Version, versions: dict[str, dict[str, Version]], titles: dict[str, str],
+           key: Callable[[Version], tuple]) -> list[HistoryStep]:
+    """从 line 的 first 这一版沿 _walk 走到底的每一步；只有一步时空。"""
     steps: list[HistoryStep] = []
     prev: Requirement | None = None
     for at, v in [(line, first), *_walk(versions, line, key(first)[0], key)]:
@@ -896,9 +936,7 @@ def _history(r: Requirement, versions: dict[str, dict[str, Version]], titles: di
         steps.append(HistoryStep(v.change, "first" if not steps else v.kind, title, v.req, v.file, diffs, v.evidence))
         if v.req is not None and not v.req.deletes:
             prev = v.req
-    if len(steps) < 2 or not any(s.req is r for s in steps):
-        return []
-    return steps
+    return steps if len(steps) >= 2 else []
 
 
 def _load_own(root: Path) -> list[Requirement]:

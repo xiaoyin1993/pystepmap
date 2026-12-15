@@ -380,8 +380,10 @@ export function followupDetail(run: RunInfo): string {
 /** "最近的运行"顶上一行：现在还没过的测试几个（在哪次运行里失败的）；都过了时说一句；从没失败过时空 */
 export function stillFailingHead(sf: StillFailing, runs: RunInfo[]): string {
   if (sf.count > 0) {
-    const ids = [...new Set(sf.tests.map((t) => t.run))].sort((a, b) => b - a)
-    const where = ids.length > 1 ? `运行 #${ids[0]} 等 ${ids.length} 次` : ids.length ? `运行 #${ids[0]}` : ''
+    // 最新的那次在列出来的里（按运行从新到旧列）；几次按后端数的全部算，列出来的只有前 50 个
+    const newest = Math.max(0, ...sf.tests.map((t) => t.run))
+    const times = Math.max(sf.runs, new Set(sf.tests.map((t) => t.run)).size)
+    const where = !newest ? '' : times > 1 ? `运行 #${newest} 等 ${times} 次` : `运行 #${newest}`
     return `现在还没过的测试：${sf.count} 个${where ? `（${where}）` : ''}`
   }
   return runs.some((r) => r.after?.state === 'fixed') ? '失败过的测试后来都过了' : ''
