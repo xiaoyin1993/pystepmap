@@ -34,12 +34,17 @@
 - missing：设计里有、实现里没有的步骤 / 判断 / 循环 / 结局（在这条功能线的根函数和它派发的任务里都找不到）；
 - extra：功能线的根函数里有、设计里没有的（只看带中文标题的步骤 / 判断 / 循环 / 结局；"执行到函数末尾"、
   "未捕获异常退出"这类隐含结局和捕获节点不算）；
+- retitled：位置相同、只有标题不一样——设计里缺的一个节点和根函数里多出来的一个同类节点在同一个位置上（_retitled：
+  把实现里那个当成设计里的这个，经过它的设计的路都走得通，候选唯一），并成一处，不再报成一个 missing 加一个 extra；
+  `return 步骤()` 的结局标题是从步骤标题来的（"返回「步骤标题」的结果"），跟着变的结局并进步骤那一处（folded）。
+  不下结论是改了标题没有重画设计、还是这一步还没照设计改；经过它的路照常比走向，设计的结局照样找得到实现里的节点；
 - kind：结局的分类不一样（设计是失败，实现是跳过）；
 - order：走向不一致——（几条路都走不通、而且拿掉同一个节点之后都走得通时，只报这一个节点"位置和设计不一样"，
   见 _misplaced）设计里到某个结局的一条路上依次经过的节点（判断带着走的是"是"还是"否"），在根函数里到
   同一个结局的任何一条路上都不是按这个顺序、这些分支出现的。路上配不上的步骤 / 循环（已经在 missing 里）先拿掉再比；
   路上有配不上的判断时这条路不比（实现里没有它，两个分支分不开），在 notes 里说明。
-功能线找不到时所有设计的节点都算 missing，并说明。局限：靠标题配对，标题改了就配不上；循环只比有没有、不比次数；
+功能线找不到时所有设计的节点都算 missing，并说明。局限：靠标题配对，标题改了、位置又认不出来（同一个位置上多出来不止
+一个、设计的节点一个都没对上）就配不上；循环只比有没有、不比次数；
 走向只在根函数里比（派发出去的任务里的顺序不比）。
 
 项目用 OpenSpec 管需求时不用另写需求文件：OpenSpec 的 Markdown 文件（openspec/changes/<变更>/ 下的；openspec/specs/ 下的；
@@ -69,10 +74,10 @@ import re
 import subprocess
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from .model import FunctionGraph, ProjectGraph
+from .model import FunctionGraph, Node, ProjectGraph
 
 DIR = ".pystepmap/requirements"
 ARCHIVE_DIR = "archive"  # openspec/changes/archive/：已归档的变更
@@ -84,6 +89,7 @@ END_KINDS = {"成功": "ok", "跳过": "skipped", "失败": "failed"}
 END_NAMES = {v: k for k, v in END_KINDS.items()}
 TYPE_NAMES = {"step": "步骤", "cond": "判断", "loop": "循环", "end": "结局"}
 MAX_PATHS = 2000  # 设计的流程最多展开这么多条路；再多就不比走向（判断一个接一个、都不带结局时路数翻倍）
+MAX_RETITLE = 5000  # 设计里缺的 × 实现里多的 × 设计的路数超过这么多，就不找"位置相同、只有标题不一样"的（那是重写，不是改标题）
 MAX_FILE = 200_000  # 需求文件最大字节数（再大不读）
 _ID = re.compile(r"^R\d{3,}$")
 _CJK = re.compile(r"[一-鿿]")
@@ -131,11 +137,12 @@ class Requirement:
 
 @dataclass
 class Difference:
-    kind: str  # missing / extra / kind / order / no_line；删除块：not_deleted
+    kind: str  # missing / extra / retitled / kind / order / no_line；删除块：not_deleted
     text: str  # 给人看的一句
     type: str = ""  # 节点类型 step / cond / loop / end
-    title: str = ""
-    node: str = ""  # extra、kind：实现里那个节点的 sid
+    title: str = ""  # retitled：设计里的标题
+    node: str = ""  # extra、kind、retitled：实现里那个节点的 sid
+    folded: list[tuple[str, str]] = field(default_factory=list)  # retitled：并进这一处的设计节点 (类型, 标题)——标题跟着它变的结局
 
 
 @dataclass
@@ -1021,6 +1028,7 @@ def save_requirement(root: Path, *, title: str, line: str, description: str, flo
 # ---------- 对照 ----------
 
 Step = tuple[str, str, str]  # (类型, 配对用的标题, 判断走的分支 yes / no；其余为空)
+Key = tuple[str, str]  # 配对用的：(类型, 配对用的标题)
 
 
 def design_paths(items: list[Item]) -> tuple[list[tuple[list[Step], Item | None]], bool]:
@@ -1171,6 +1179,82 @@ def _misplaced_difference(moved: tuple[str, str], in_root: dict, designed: list[
                  f"因此设计的 {len(broken)} 条路按顺序走不通，例如：{example}", kind, title, node.sid)
 
 
+def _titled_as(fg: FunctionGraph, same: dict[Key, Key]) -> FunctionGraph:
+    """实现的根函数按设计的标题看：same（设计的节点 → 实现里和它位置相同、只有标题不一样的节点）里配上的节点换成设计里
+    的标题，别的不动。"""
+    back = {x: m[1] for m, x in same.items()}
+    return replace(fg, nodes=[replace(n, title=back[key]) if _shown(n) and (key := (n.type, _norm(n.title))) in back else n
+                              for n in fg.nodes])
+
+
+def _same_place(root: FunctionGraph, paths: list[tuple[list[Step], Item | None]], known: set[Key], missing: set[Key],
+                same: dict[Key, Key], m: Key, backed: bool) -> bool:
+    """按 same 的看法，设计里的节点 m 在实现里是不是就在设计的那个位置上：经过它的每条比得了的路都走得通，而且至少有一条
+    路上有个标题原本就对得上的节点（不然"位置相同"没有依据；backed——标题里带着它的结局也跟着换了标题——时不用）。
+    比不了的路同 compare：结局在根函数里没有、路上有实现里没有的判断。步骤、循环另外不看"拿掉它也走不通"的路：那是别处
+    的走向不一致，说明不了它的位置。"""
+    view = _titled_as(root, same)
+    there = known | set(same)
+    firm = backed
+    for steps, end in paths:
+        if end is None:
+            continue
+        end_key = ("end", _norm(end.title))
+        if m != end_key and all(st[:2] != m for st in steps):
+            continue
+        if end_key not in there or any(st[0] == "cond" and st[:2] in missing and st[:2] not in there for st in steps):
+            continue
+        kept = [st for st in steps if st[:2] in there]
+        if m[0] in ("step", "loop") and not _order_holds(view, [st for st in kept if st[:2] != m], end):
+            continue
+        if not _order_holds(view, kept, end):
+            return False
+        firm = firm or end_key not in same or any(st[:2] not in same for st in kept)
+    return firm
+
+
+def _retitled(root: FunctionGraph, paths: list[tuple[list[Step], Item | None]], in_root: dict[Key, Node],
+              missing: dict[Key, Item], extra: dict[Key, Node]) -> dict[Key, Key]:
+    """设计里缺的节点 → 实现里多出来的、和它位置相同只有标题不一样的那个节点（同一种节点，结局还要分类相同）。只把本来
+    要分开报的"设计里有实现里没有"和"实现里多出来"并成一处，所以只在这两堆里配；配不准就不配：
+    - 位置相同：把实现里那个节点当成设计里的这个，经过它的设计的路都走得通（_same_place）；
+    - 候选唯一：设计的这个节点只有一个候选，而且那个候选不是别的设计节点的候选；
+    - 设计里标题带着它的结局（`return 步骤()` 的结局"返回「步骤标题」的结果"）在实现里跟着换了标题时一起配，有这样的
+      候选就只认这样的（它说明了是哪一个）。
+    一次认一处，认了之后别的按它再看（步骤和它后面的结局都改了标题时，认了一个另一个才比得了）。"""
+    same: dict[Key, Key] = {}
+    if not missing or not extra or len(missing) * len(extra) * len(paths) > MAX_RETITLE:
+        return same
+    known, absent = set(in_root), set(missing)
+
+    def alike(m: Key, x: Key) -> bool:
+        return x[0] == m[0] and (m[0] != "end" or extra[x].end_kind == missing[m].end_kind)
+
+    while True:
+        left = [m for m in missing if m not in same]
+        free = [x for x in extra if x not in same.values()]
+        fits: dict[Key, list[dict[Key, Key]]] = {}
+        for m in left:
+            found: list[dict[Key, Key]] = []
+            for x in free:
+                if not alike(m, x):
+                    continue
+                pair = {m: x}
+                if m[0] != "end":
+                    for e in left:
+                        then = ("end", e[1].replace(m[1], x[1]))
+                        if e[0] == "end" and m[1] in e[1] and then in free and alike(e, then):
+                            pair[e] = then
+                if all(_same_place(root, paths, known, absent, {**same, **pair}, k, len(pair) > 1) for k in pair):
+                    found.append(pair)
+            fits[m] = [p for p in found if len(p) > 1] or found
+        sure = [found[0] for m, found in fits.items() if len(found) == 1 and not any(
+            x in found[0].values() for k, others in fits.items() if k not in found[0] for p in others for x in p.values())]
+        if not sure:
+            return same
+        same.update(max(sure, key=len))
+
+
 def compare(req: Requirement, graph: ProjectGraph) -> Comparison:
     """需求的设计流程和图上的实现对照。req.errors 不为空时不该调用（设计读不懂，没法比）。删除块反过来：图上没有这条
     功能线才对得上。"""
@@ -1212,12 +1296,34 @@ def compare(req: Requirement, graph: ProjectGraph) -> Comparison:
         everywhere.setdefault(("end", _norm(fell.title)), []).append(fell)
         in_root.setdefault(("end", _norm(fell.title)), fell)
 
-    missing: set[tuple[str, str]] = set()
+    missing: dict[Key, Item] = {}  # 设计里有、这条线上哪儿都没有的（按设计里的顺序，同一个只记第一处）
+    for it in designed:
+        if (key := (it.kind, _norm(it.title))) not in everywhere:
+            missing.setdefault(key, it)
+    extra = {key: n for key, n in in_root.items() if key not in wanted and _CJK.search(n.title)}
+    paths, cut = design_paths(req.items)
+    same = _retitled(root, paths, in_root, missing, extra)  # 位置相同、只有标题不一样的：并成一处
+    follows: dict[Key, list[Key]] = {}  # 标题不一样的节点 → 标题跟着它变的结局（并进它那一处）
+    for e, then in same.items():
+        lead = next((m for m, x in same.items() if e[0] == "end" != m[0] and m[1] in e[1] and e[1].replace(m[1], x[1]) == then[1]),
+                    None)
+        if lead is not None:
+            follows.setdefault(lead, []).append(e)
+    folded = {e for ends in follows.values() for e in ends}
+    said: set[Key] = set()
     for it in designed:
         key = (it.kind, _norm(it.title))
-        hits = everywhere.get(key, [])
-        if not hits:
-            if key not in missing:
+        if key in same:
+            if key not in said and key not in folded:
+                n = extra[same[key]]
+                ends = follows.get(key, [])
+                tail = "".join(f"；结局「{missing[e].title}」跟着是「{extra[same[e]].title}」" for e in ends)
+                out.differences.append(Difference(
+                    "retitled", f"标题不一样：设计里的{TYPE_NAMES[it.kind]}「{it.title}」，实现里同一个位置上是「{n.title}」{tail}",
+                    it.kind, it.title, n.sid, [("end", missing[e].title) for e in ends]))
+            said.add(key)
+        elif key in missing:
+            if key not in said:
                 # 实现里成功的那条路没有写 return：标题对不上多半是因为这个，说明两种写法
                 hint = (f"（实现里入口函数走到末尾没有写 return，那个结局的标题是「{fell.title}」：设计里写成 "
                         f"`结局（成功）：{fell.title}`，或者在代码末尾写 return outcome(\"ok\", title=\"{it.title}\")）"
@@ -1225,18 +1331,26 @@ def compare(req: Requirement, graph: ProjectGraph) -> Comparison:
                         and ("end", _norm(fell.title)) not in wanted else "")
                 out.differences.append(Difference("missing", f"设计里的{TYPE_NAMES[it.kind]}「{it.title}」在实现里没有{hint}",
                                                   it.kind, it.title))
-            missing.add(key)
-        elif it.kind == "end" and all(n.end_kind != it.end_kind for n in hits):
-            have = hits[0]
+            said.add(key)
+        elif it.kind == "end" and all(n.end_kind != it.end_kind for n in everywhere[key]):
+            have = everywhere[key][0]
             out.differences.append(Difference(
                 "kind", f"结局「{it.title}」设计的是{END_NAMES[it.end_kind]}，实现的是{END_NAMES.get(have.end_kind, have.end_kind)}",
                 "end", it.title, have.sid))
-    out.outcomes = [(t, k, next((n.sid for n in everywhere.get(("end", _norm(t)), [])), "")) for t, k, _ in out.outcomes]
-    for key, n in in_root.items():
-        if key not in wanted and _CJK.search(n.title):
+
+    def end_sid(title: str) -> str:
+        key = ("end", _norm(title))
+        return extra[same[key]].sid if key in same else next((n.sid for n in everywhere.get(key, [])), "")
+
+    out.outcomes = [(t, k, end_sid(t)) for t, k, _ in out.outcomes]
+    for key, n in extra.items():
+        if key not in same.values():
             out.differences.append(Difference("extra", f"实现里的{TYPE_NAMES[n.type]}「{n.title}」设计里没有", n.type, n.title, n.sid))
 
-    paths, cut = design_paths(req.items)
+    absent = set(missing) - set(same)
+    if same:  # 配上的节点按设计的标题看，经过它们的路照常比走向
+        root = _titled_as(root, same)
+        in_root = {**in_root, **{m: in_root[x] for m, x in same.items()}}
     if cut:
         out.notes.append(f"设计的流程展开超过 {MAX_PATHS} 条路，走向没有比全")
     broken: dict[str, tuple[list[Step], Item]] = {}  # 走不通的路：文字 -> (路上的节点, 结局)，按设计里的顺序
@@ -1248,7 +1362,7 @@ def compare(req: Requirement, graph: ProjectGraph) -> Comparison:
             continue  # 这个结局配不上（已经在 missing 里），或者在派发出去的任务里：走向只在根函数里比
         # 路上有实现里没有的判断时不比：实现里没有它，它的两个分支分不开，拿掉它再比会把两个分支的内容都要求在同一条路上，
         # 走不通又会算到它前面那个位置没错的判断头上。这个判断已经报了 missing，实现之后再对照
-        gone = next((st for st in steps if st[0] == "cond" and st[:2] in missing), None)
+        gone = next((st for st in steps if st[0] == "cond" and st[:2] in absent), None)
         if gone is not None:
             title = next(it.title for it in designed if (it.kind, _norm(it.title)) == gone[:2])
             out.notes.append(f"设计里的判断「{title}」在实现里没有，经过它的路走向没有比（实现了这个判断再对照）")
@@ -1290,7 +1404,7 @@ def design_graph(reqs: list[Requirement]) -> ProjectGraph:
     """把读得懂的需求的设计流程变成一张图：每条需求一个函数图、一条"功能线"（分组"需求"），节点、连线的类型和代码
     分析出来的图一样，平台的画布可以直接画。函数的 key / sid 是"<需求文件>::<编号>"，节点的 sid 是"<类型>:L<流程
     文本里的行号>"（start、end:implicit 同代码的图），节点的行号都是 0（没有源码可看）。读不懂的需求不在图里。"""
-    from .model import SCHEMA_VERSION, Edge, FlowLine, LineTask, Node, SelfCheck
+    from .model import SCHEMA_VERSION, Edge, FlowLine, LineTask, SelfCheck
 
     functions: dict[str, FunctionGraph] = {}
     lines: list[FlowLine] = []

@@ -1279,9 +1279,10 @@
 }
 
 /* 需求的设计图：和实现对不上的节点（state.ts 的 reqMarks，requirements.ts 的 reqViewMarks）。沿用"没有测试走到"的
-   样子——外面一圈虚线框、上方一句话，远看也认得出；不改 DOM 尺寸。设计里有、实现里没有的（还没有实现）红色；结局的
-   分类不一样、走向不一致琥珀色（同流程差异的"改动"）。看需求时"运行路径"的标注不出现，伪元素不会打架。 */
+   样子——外面一圈虚线框、上方一句话，远看也认得出；不改 DOM 尺寸。设计里有、实现里没有的（还没有实现）红色；位置
+   相同只有标题不一样、结局的分类不一样、走向不一致琥珀色（同流程差异的"改动"）。看需求时"运行路径"的标注不出现，伪元素不会打架。 */
 .fm-leaf.req-missing::after,
+.fm-leaf.req-retitled::after,
 .fm-leaf.req-kind::after,
 .fm-leaf.req-order::after,
 .fm-leaf.req-later_removed::after,
@@ -1294,6 +1295,7 @@
   background: color-mix(in srgb, var(--failed) 9%, transparent);
   pointer-events: none;
 }
+.fm-leaf.req-retitled::after,
 .fm-leaf.req-kind::after,
 .fm-leaf.req-order::after {
   border-color: var(--decision);
@@ -1306,6 +1308,7 @@
   background: color-mix(in srgb, var(--muted) 8%, transparent);
 }
 .fm-leaf.fm-pill.req-missing::after,
+.fm-leaf.fm-pill.req-retitled::after,
 .fm-leaf.fm-pill.req-kind::after,
 .fm-leaf.fm-pill.req-order::after,
 .fm-leaf.fm-pill.req-later_removed::after,
@@ -1314,6 +1317,7 @@
 }
 /* 那句话骑在虚线框的上边上、靠右（同"新增""改动"角标的位置）：上下挨得近的节点之间也不盖住别的节点 */
 .fm-leaf.req-missing::before,
+.fm-leaf.req-retitled::before,
 .fm-leaf.req-kind::before,
 .fm-leaf.req-order::before,
 .fm-leaf.req-later_removed::before,
@@ -1332,6 +1336,7 @@
   box-shadow: 0 0 0 2px var(--cv);
   pointer-events: none;
 }
+.fm-leaf.req-retitled::before,
 .fm-leaf.req-kind::before,
 .fm-leaf.req-order::before {
   color: #1d1406;
@@ -1354,6 +1359,7 @@
 }
 /* 地图模式：字太小，只留虚线框 */
 .fm-map .fm-leaf.req-missing::before,
+.fm-map .fm-leaf.req-retitled::before,
 .fm-map .fm-leaf.req-kind::before,
 .fm-map .fm-leaf.req-order::before,
 .fm-map .fm-leaf.req-later_removed::before,

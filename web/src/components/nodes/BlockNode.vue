@@ -6,7 +6,7 @@
 // （state.ts 的 marks，改了不重新排版）。
 // "运行路径"页签：选中的测试走过它时左边一条蓝色竖条、角上写耗时（"×3 · 12 ms"），没走到时变暗；失败的停点红圈，
 // 没走到的结局虚线框（runstate.ts 的 canvasRunMarks，同样不重新排版）。
-// 需求的设计图：和实现对不上的节点虚线框，上方写"还没有实现""分类不一样""走向不一致"（state.ts 的 reqMarks）。
+// 需求的设计图：和实现对不上的节点虚线框，上方写"还没有实现""标题不一样""分类不一样""走向不一致"（state.ts 的 reqMarks）。
 import { computed } from 'vue'
 import { NDropdown, NTooltip, type DropdownDividerOption, type DropdownOption } from 'naive-ui'
 import { nodeChips, nodeKindText } from '../../graph'

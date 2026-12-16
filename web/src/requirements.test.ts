@@ -286,6 +286,20 @@ describe('设计图上的标记', () => {
     expect(m!.texts).toHaveLength(2)
   })
 
+  it('位置相同、只有标题不一样：这一步和并进它的结局都标"标题不一样"；差异那一行两边都能点过去', () => {
+    const r = withComparison(diff, {
+      differences: [
+        { kind: 'retitled', text: '标题不一样：…', type: 'step', title: '风控打分', node: 'step:be6595ab', design_nodes: ['step:L20', 'end:L22'] },
+        { kind: 'order', text: '走向不一致：…', type: 'end', title: '已转人工复核', node: '', design_nodes: ['end:L22'] },
+      ],
+    })
+    const v = designView(r)
+    const m = reqViewMarks(v, r)
+    expect(m.nodes.get(`${v.cards[0].id}/step:L20`)).toEqual({ kinds: ['retitled'], label: '标题不一样', texts: ['标题不一样：…'] })
+    expect(m.nodes.get(`${v.cards[0].id}/end:L22`)).toMatchObject({ kinds: ['retitled', 'order'], label: '标题不一样 · 走向不一致' })
+    expect(reqDiffRows(r)[0]).toEqual({ kind: 'retitled', name: '标题', text: '标题不一样：…', design: ['step:L20', 'end:L22'], impl: 'step:be6595ab' })
+  })
+
   it('默认状态（短的结局分支折叠着）：折叠里的数到占位上', () => {
     const v = designView(diff, false)
     const m = reqViewMarks(v, diff)

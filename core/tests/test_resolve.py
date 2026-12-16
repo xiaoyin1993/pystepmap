@@ -435,7 +435,8 @@ def test_nested_class_methods_compete(tmp_path):
 
 
 def test_no_guess_through_super(tmp_path):
-    """super().m(...) 执行的是某个基类的 m：按名字推测几乎总是推到调用方自己（真实项目里见到的 5 处都是），不推测。"""
+    """super().m(...) 执行的是某个基类的 m：按名字推测几乎总是推到调用方自己（真实项目里见到的 5 处都是），不推测。
+    基类都在项目外时落在项目外（不再记成目标不明）。"""
     files = {"app/m.py": """
         from html.parser import HTMLParser
         class P(HTMLParser):
@@ -445,8 +446,96 @@ def test_no_guess_through_super(tmp_path):
                 super(P, self).feed_more(x)
     """}
     assert _resolve_all(tmp_path, files, "P.__init__") == [
-        ("super.__init__", "unresolved", None), ("super", "external", None)]
-    assert _resolve_all(tmp_path / "b", files, "P.feed_more")[0] == ("super.feed_more", "unresolved", None)
+        ("super.__init__", "external", None), ("super", "external", None)]
+    assert _resolve_all(tmp_path / "b", files, "P.feed_more")[0] == ("super.feed_more", "external", None)
+
+
+SUPER = {"app/m.py": """
+    from app.dyn import make_base
+    class Base:
+        def __init__(self): ...
+        def save(self, x): ...
+    class Mid(Base): ...
+    class Child(Mid):
+        def __init__(self):
+            super().__init__()
+        def save(self, x):
+            super().save(x); super(Child, self).save(x); super().missing(x); super(Mid, self).save(x)
+            def later():
+                super(Child, self).save(x)
+    class AppError(Exception):
+        def __init__(self, msg):
+            super().__init__(msg)
+    class Plain:
+        def __init__(self):
+            super().__init__()
+    class Dyn(make_base()):
+        def __init__(self):
+            super().__init__()
+    class A(Base):
+        def save(self, x):
+            super().save(x)
+    class Mixin(Base):
+        def save(self, x): ...
+    class Both(A, Mixin): ...
+""", "app/dyn.py": """
+    def make_base(): ...
+"""}
+
+
+def test_super_calls_follow_the_base_classes(tmp_path):
+    """super().m(...)：沿所在类的项目内基类找到就是它；项目内的基类里都没有、每个基类都认得出是项目外的（没写基类就是
+    object）时落在项目外。认不出的基类、有多继承的子类（下一个可能是旁边那个基类的方法）、写的不是所在的类、不在方法
+    本身里（内部函数）时无法判断，不推测。"""
+    made = iter(range(100))
+
+    def named(qualname: str) -> list:
+        return [r for r in _resolve_all(tmp_path / str(next(made)), SUPER, qualname) if r[0] != "super"]
+
+    assert named("Child.__init__") == [("super.__init__", "exact", "Base.__init__")]
+    assert named("Child.save") == [("super.save", "exact", "Base.save"), ("super.save", "exact", "Base.save"),
+                                   ("super.missing", "external", None), ("super.save", "unresolved", None)]
+    assert named("Child.save.<locals>.later") == [("super.save", "unresolved", None)]
+    assert named("AppError.__init__") == named("Plain.__init__") == [("super.__init__", "external", None)]
+    assert named("Dyn.__init__") == [("super.__init__", "unresolved", None)]
+    assert named("A.save") == [("super.save", "unresolved", None)]
+
+
+def test_super_init_is_part_of_constructing_not_a_step(tmp_path):
+    """super().__init__(...) 解析到项目内基类的 __init__ 时同构造调用：只进 call_targets，不成步骤；别的 super().m() 是
+    一次普通的调用。"""
+    index = build_index(make_project(tmp_path, SUPER), ProjectConfig())
+    resolver = Resolver(index)
+    flags = {}
+    for qualname in ("Child.__init__", "Child.save"):
+        fn = find_fn(index, qualname)
+        r = resolver.resolve(_calls(fn.node)[0], fn)
+        flags[r.display] = (r.how, r.constructor)
+    assert flags == {"super.__init__": ("exact", True), "super.save": ("exact", False)}
+
+
+def test_a_local_built_from_a_class_outside_the_project_is_outside_too(tmp_path):
+    """x = 项目外的类(...)（名字大写开头：smtplib.SMTP、导入进来的 SMTP_SSL），或者 with 项目外的类(...) as x：x 是项目
+    外的对象，x.m() 落在项目外——不按名字推测到项目里碰巧同名的方法上，也不记成目标不明。项目外的函数（小写开头）的
+    返回值说不准（copy.copy(项目里的对象)），又绑定成别的东西的名字也说不准：照旧。"""
+    files = {"app/m.py": """
+        import copy
+        import smtplib
+        from smtplib import SMTP_SSL
+        class Auth:
+            def login(self, user, password): ...
+        def send(auth):
+            server = smtplib.SMTP("h"); server.login("u", "p")
+            with smtplib.SMTP("h") as s2, open("f") as f:
+                s2.login("u", "p"); f.login("u", "p")
+            s3 = SMTP_SSL("h"); s3.login("u", "p")
+            c = copy.copy(auth); c.login("u", "p")
+            d = smtplib.SMTP("h")
+            d = copy.copy(auth); d.login("u", "p")
+    """}
+    got = [r for r in _resolve_all(tmp_path, files, "send") if r[0].endswith(".login")]
+    assert got == [("server.login", "external", None), ("s2.login", "external", None), ("f.login", "guessed", "Auth.login"),
+                   ("s3.login", "external", None), ("c.login", "guessed", "Auth.login"), ("d.login", "guessed", "Auth.login")]
 
 
 GUESS_ROOTS = {

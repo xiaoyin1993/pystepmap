@@ -923,7 +923,17 @@ describe('需求', () => {
   it('缺字段补成空值；不认识的差异、覆盖记成 other / unknown；设计图读不了时 graph 为 null；没有 requirements 是 format', async () => {
     const body = {
       requirements: [
-        { id: 'R9', status: '已确认', comparison: { differences: [{ kind: 'renamed', text: '改了名' }], outcomes: [{ title: 'x', covered: 'maybe' }] } },
+        {
+          id: 'R9',
+          status: '已确认',
+          comparison: {
+            differences: [
+              { kind: 'renamed', text: '改了名' },
+              { kind: 'retitled', text: '标题不一样', type: 'step', title: '旧', node: 'step:1a', design_nodes: ['step:L1', 'end:L2'] },
+            ],
+            outcomes: [{ title: 'x', covered: 'maybe' }],
+          },
+        },
         {},
       ],
       graph: { schema_version: 99 },
@@ -933,6 +943,14 @@ describe('需求', () => {
     expect(r.requirements[0]).toMatchObject({ id: 'R9', title: '', errors: [], design_line: null, reachable_status: '已确认' })
     expect(r.requirements[0].comparison).toMatchObject({ line_sid: '', matches: false, notes: [] })
     expect(r.requirements[0].comparison!.differences[0]).toEqual({ kind: 'other', text: '改了名', type: '', title: '', node: '', design_nodes: [] })
+    expect(r.requirements[0].comparison!.differences[1]).toEqual({
+      kind: 'retitled',
+      text: '标题不一样',
+      type: 'step',
+      title: '旧',
+      node: 'step:1a',
+      design_nodes: ['step:L1', 'end:L2'],
+    })
     expect(r.requirements[0].comparison!.outcomes[0]).toEqual({ title: 'x', kind: 'ok', node: '', covered: 'unknown' })
     expect(r.requirements[1]).toMatchObject({ id: '', file: '', comparison: null, status: '', reachable_status: '' })
     expect(r.graph).toBeNull()

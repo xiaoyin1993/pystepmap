@@ -5,7 +5,7 @@
 - 怎么指功能线：flow 是功能线 sid（或 id），或标题：完全相同的优先，其次片段，唯一才算；手工改过的标题和原来的标题
   都算，显示时用改过的。
 - 读图的工具（除 list_projects、analyze_project、check）每次调用算一次过期检查（status.staleness），图过期时结果最前面
-  加一段"⚠ 代码已变更……"；读不了的文件只在 project_status 里说。
+  加一段"⚠ 代码已变更……"（改动的文件都不在任何功能线上时只是一行附注，不催着重新分析）；读不了的文件只在 project_status 里说。
 - 读图的缓存：按分析 id 缓存解析好的图，最多 GRAPH_CACHE 张；每次调用先从库里取最新的分析 id（界面那边可能刚重新
   分析过），所以缓存不会过时（分析 id 不重用）。
 - 添加、重新分析走 flows 里的流程（不接受分析配置：配置只能在平台界面上改），失败时把流程给的原因作为 ToolError。
@@ -154,7 +154,8 @@ TOOL_SPECS: list[dict] = [
           "有没有未看的流程变化。不知道项目叫什么、或想确认当前目录在不在某个项目里时先调它。", {}),
     _spec("analyze_project",
           "分析项目：目录没添加过就添加（第一次分析），添加过就重新分析。返回分析摘要和相对上一次分析的流程变化（还有更早"
-          "没看过的变化时另外说一句，用 diff_flows 看全部）。流程变化默认这样写：改动、删除的函数逐个列节点和连线；新增的"
+          "没看过的变化时另外说一句，用 diff_flows 看全部）；这次分析之后设计和代码对不上了的需求（上一次还对得上）会列出来："
+          "是有意改的就重画设计，不是就改回代码。流程变化默认这样写：改动、删除的函数逐个列节点和连线；新增的"
           "函数不逐个节点列——新功能线的入口函数写一行（各类节点的个数和结局的标题），它用到的新步骤、判断函数并成一行标题，"
           "要看里面的节点用 get_flow。detail 可以改："
           "\"summary\" 每个函数都只写一行（只想确认成没成线、哪些线变了时用，最省字数），\"full\" 新增的函数也逐个节点列。"
@@ -171,7 +172,7 @@ TOOL_SPECS: list[dict] = [
           "涉及哪些功能线、有没有读不了的文件。怀疑图不准、或者想知道图是否过期时用。", {"project": _PROJECT}),
     _spec("list_flows",
           "按分组列出项目的功能线（业务流程）：标题、sid、类型（接口 / 任务 / 工作流）、入口函数的文件和行号、有没有未看的"
-          "流程变化。要找某个业务流程的 sid 时先用它；query 按标题、分组、sid、文件名的片段筛选。",
+          "流程变化（行尾的 ⚑：给人审阅用的记号，用户在平台界面上标为已看才清，AI 不用处理）。要找某个业务流程的 sid 时先用它；query 按标题、分组、sid、文件名的片段筛选。",
           {"project": _PROJECT,
            "query": {"type": "string", "description": "筛选：标题、分组、sid 或入口函数文件名的片段（不分大小写）"},
            "group": {"type": "string", "description": "只列这个分组（完整的分组名）"}}),
@@ -238,11 +239,15 @@ TOOL_SPECS: list[dict] = [
     _spec("list_requirements",
           "列出项目里的业务需求：项目目录下 .pystepmap/requirements/ 里的文件，以及项目用 OpenSpec 时 OpenSpec 文件"
           "（openspec/changes/<变更>/ 和 openspec/specs/ 下的 Markdown）里的 ```flow 代码块。每条有编号、标题、状态、涉及的"
-          "功能线，以及设计的流程和代码现在的流程对不对得上。接到新需求、或者想知道某条需求做到哪一步时先调它。只读。",
-          {"project": _PROJECT}),
+          "功能线，以及设计的流程和代码现在的流程对不对得上。接到新需求、或者想知道某条需求做到哪一步时先调它。只读。"
+          "默认只列进行中的（不在归档里的）和已归档里最新一版跟代码对不上的，其余的只在第一行给个数。",
+          {"project": _PROJECT,
+           "show": {"type": "string", "enum": ["current", "mismatch", "all"], "default": "current",
+                    "description": "列哪些：current（默认）进行中的和已归档里最新一版跟代码对不上的；mismatch 只列和代码对不上的；"
+                                   "all 全部（连同已归档里被后来的变更改过、删掉的历史版本）"}}),
     _spec("get_requirement",
           "读一条需求并对照：说明、设计的流程（缩进文本）、这份设计画成图的平台地址（给用户看图用）、和代码现在的流程的差异（设计里有实现里没有的、实现里多出来的、"
-          "结局分类不一样的、走向不一致的）、设计的每个结局有没有测试走到、按对照结果现在够得上哪个状态。动手实现之前读它；"
+          "位置相同只有标题不一样的、结局分类不一样的、走向不一致的）、设计的每个结局有没有测试走到、按对照结果现在够得上哪个状态。动手实现之前读它；"
           "实现并调过 analyze_project 之后再读一次，把差异告诉用户。只读。",
           {"project": _PROJECT,
            "requirement": {"type": "string",
@@ -336,6 +341,11 @@ def fn_label(fg: FunctionGraph, *, titled: bool = False) -> str:
 def node_line(fg: FunctionGraph, node: Node) -> str:
     """节点一行：[节点 sid] L行号 文字——和大纲的节点行同样的写法。"""
     return f"{node_ref(fg, node)} " + (f"L{node.line} " if node.line else "") + node_text(node)
+
+
+# list_requirements 没有列出的需求：种类 → 说法（按这个顺序写）
+_HIDDEN = {"archived_history": "已归档、后来被别的变更改过或删掉的", "archived_ok": "已归档、最新一版和代码对得上的",
+           "archived_unread": "已归档、读不懂的", "ok": "和代码对得上的"}
 
 
 def _no_line(cmp: rq.Comparison) -> rq.Difference | None:
@@ -619,7 +629,8 @@ class Tools:
                      self._staleness(p, analysis["id"], graph))
 
     def _warning(self, v: _View) -> str:
-        """读图的工具结果最前面的一段：图过期时说改了几个文件、涉及哪些功能线；没法检查时说原因。"""
+        """读图的工具结果最前面的一段：图过期时说改了几个文件、涉及哪些功能线；没法检查时说原因。改动的文件都不在
+        任何功能线上时（功能线涉及的文件是顺着调用一路记下的）不催着重新分析，只留一行附注。"""
         st = v.stale
         if not st.get("checked"):
             return f"⚠ 没法检查代码在分析之后有没有改过：{st.get('reason', '')}\n\n"
@@ -630,7 +641,8 @@ class Tools:
         if sids is None:
             involved = "不清楚（这次分析是旧版本存的，没有记下功能线涉及的文件）"
         elif not sids:
-            involved = "无（改动的文件不在任何功能线上）"
+            return (f"（代码在分析之后改过：改 {t['changed']}、增 {t['added']}、删 {t['removed']} 个文件，都不在任何功能线上，"
+                    "现有功能线的图一般不受影响；新写了入口再调用 analyze_project。）\n\n")
         else:
             refs = [v.ref(ln) if (ln := v.by_sid(s)) is not None else s for s in sids[:MAX_LINE_REFS]]
             involved = "、".join(refs) + (f" 等 {len(sids)} 条" if len(sids) > MAX_LINE_REFS else "")
@@ -783,13 +795,15 @@ class Tools:
             out.append("相对上一次：没有上一次分析。")
             return "\n".join(out)
         same = bool(before_sha) and before_sha == extra.get("graph_sha")
+        if not same:  # 写在流程变化前面：变化太多被截断时这几行还在
+            out += self._stopped_matching(p, before["id"], aid)
         delta = None if same else self._delta(before["id"], aid)
         earlier = before_diff is not None  # 上一次分析时就有没看的变化（对比基准只在标为已看时移动，它们还在）
         if not same and delta is None:
             out.append("相对上一次：这次没能和上一次比较（比较时出错，日志在标准错误里），流程有没有变化说不准；"
                        "这次的分析照常存好了。")
         elif same or delta.empty:
-            why = "和上一次分析出的图完全相同" if same else "改的是格式、注释或流程以外的代码"
+            why = "和上一次分析出的图完全相同" if same else "改的是格式、注释、节点的标题或流程以外的代码"
             out.append(f"相对上一次：流程没有变化（{why}）。")
             if extra.get("diff") is not None:
                 out.append("之前还有没看的流程变化：用 diff_flows 查看。")
@@ -811,6 +825,39 @@ class Tools:
             if earlier and extra.get("diff") is not None:
                 out.append("另有更早的未看变化，用 diff_flows 看全部（上次标为已看以来、没标过就是第一次分析以来的变化）。")
         return "\n".join(out)
+
+    def _stopped_matching(self, p: dict, old_id: int, new_id: int) -> list[str]:
+        """这次分析之后设计和代码对不上了的需求（上一次分析时还对得上），一条一行，前面一行说几条、后面一行说怎么办；
+        没有时 []。只看每条功能线最新的一版（读得懂、后来没被别的变更改过）。同一条功能线另有一条需求现在对得上时
+        不提：照新的设计改了代码，旧的那一版本来就该对不上。只改步骤的标题不算流程变化（节点按 sid 认，标题不参与），
+        流程差异里看不到——所以图只要不是一模一样就看一遍。出错时不拦着分析结果，记日志。"""
+        try:
+            root = Path(p["root"])
+            found = [r for r in rq.load_requirements(root) if not r.errors and r.later is None]
+            old, new = (self._graph(old_id), self._graph(new_id)) if found else (None, None)
+            if old is None or new is None:
+                return []
+            now = [(r, rq.compare(r, new)) for r in found]
+            fine = {cmp.line_sid for _, cmp in now if cmp.matches and cmp.line_sid}
+            rows = []
+            for r, cmp in now:
+                was = None if cmp.matches else rq.compare(r, old)
+                if was is None or not was.matches or was.line_sid in fine:
+                    continue
+                first = _no_line(cmp) or cmp.differences[0]
+                more = len(cmp.differences) - 1 if first.kind not in ("no_line", "not_deleted") else 0
+                rows.append(f"- {r.id or r.file}「{r.title}」（功能线 {was.line_title or r.line}）：{first.text}"
+                            + (f"；另有 {more} 处" if more else ""))
+            if not rows:
+                return []
+            how = ("在这次的 OpenSpec 变更的 design.md 里给这些功能线各画一块改完之后的整条流程（```flow 代码块；不要改已归档的文件）"
+                   if rq.uses_openspec(root) else "用 save_requirement 带上编号把设计改成改完之后的整条流程")
+            return [f"这次分析之后，{len(rows)} 条需求的设计和代码对不上了（上一次分析时还对得上）：", *rows[:MAX_ITEMS],
+                    *([f"  …还有 {len(rows) - MAX_ITEMS} 条"] if len(rows) > MAX_ITEMS else []),
+                    f"是有意改的（标题、走向变了）就重画设计：{how}；不是有意的就把代码改回去。get_requirement 看每一条的详情。"]
+        except Exception:
+            logger.exception("重新分析之后核对需求出错")
+            return []
 
     def _delta(self, old_id: int, new_id: int) -> GraphDiff | None:
         """上一次分析到这次的流程差异（当场算，不用存着的：存着的是相对对比基准的，可能比上一次更早）。读不出图、
@@ -989,7 +1036,7 @@ class Tools:
     def list_flows(self, *, project: str | None = None, query: str | None = None, group: str | None = None) -> str:
         """按分组列出功能线"""
         v = self._view(project)
-        changed, removed = self._changed_lines(v)
+        changed, removed, since = self._changed_lines(v)
         needle = query.casefold() if query is not None else None
 
         def wanted(texts: list[str], grp: str) -> bool:
@@ -1028,6 +1075,9 @@ class Tools:
         out = [f"项目「{name}」共 {len(v.graph.lines)} 条功能线" + (f"，匹配的 {total} 条" if filtered else "") + "："]
         if merged is not None and any(r.endswith(tuple(_MARK.values())) for rows in groups.values() for r in rows):
             out.append(f"测试情况：{merged.basis_text()}")
+        if any("  ⚑ " in r for rows in groups.values() for r in rows):  # 说一次这个记号是什么、谁来清
+            out.append(f"⚑ 是给人审阅用的记号：{since}流程有变化的功能线。用户在平台界面上点「标为已看」才清，AI 不用处理；"
+                       "要看变了什么用 diff_flows。")
         for grp in sorted(groups):
             out += ["", f"## {grp}（{len(groups[grp])} 条）", *groups[grp]]
         if gone:
@@ -1036,14 +1086,15 @@ class Tools:
                     f"分组：{v.overrides.get(c.get('sid', ''), {}).get('group') or c.get('group', '')}" for c in gone]
         return self._warning(v) + "\n".join(out)
 
-    def _changed_lines(self, v: _View) -> tuple[dict[str, str], list[dict]]:
-        """最新一次分析存着的流程差异里有变化的功能线：({sid: status}, [删除了的线])。没有差异时都为空。"""
+    def _changed_lines(self, v: _View) -> tuple[dict[str, str], list[dict], str]:
+        """最新一次分析存着的流程差异里有变化的功能线：({sid: status}, [删除了的线], 相对什么时候——_baseline_text)。
+        没有差异时都为空。"""
         state = self.store.latest_diff(v.project["id"])
         if state is None or state["diff"] is None or state["head"]["id"] != v.analysis["id"]:
-            return {}, []
+            return {}, [], ""
         lines = [c for c in state["diff"].get("lines", []) if isinstance(c, dict)]
         return ({c.get("sid", ""): c.get("status", "") for c in lines},
-                [c for c in lines if c.get("status") == "removed"])
+                [c for c in lines if c.get("status") == "removed"], _baseline_text(state))
 
     # ---------- get_flow ----------
 
@@ -1494,8 +1545,11 @@ class Tools:
 
     # ---------- 需求 ----------
 
-    def list_requirements(self, *, project: str | None = None) -> str:
-        """列出项目里的需求和各自的对照结果"""
+    def list_requirements(self, *, project: str | None = None, show: str = "current") -> str:
+        """列出项目里的需求和各自的对照结果。show：current（默认）只列进行中的（不在归档里的）和已归档里最新一版跟代码
+        对不上的；mismatch 只列对不上的；all 全部。没有列出的只给个数，写在第一行（输出被截断时也在）。"""
+        if show not in ("current", "mismatch", "all"):
+            raise ToolError(f"show 要是 current、mismatch、all 之一，不是 {show!r}")
         v = self._view(project)
         found = rq.load_requirements(Path(v.project["root"]))
         root = Path(v.project["root"])
@@ -1506,28 +1560,50 @@ class Tools:
                     "接到业务需求时用 save_requirement 新建一条。")
         own = sum(r.source == "pystepmap" for r in found)
         where = "、".join(w for w, n in ((f"{rq.DIR}/ 里 {own} 条", own), (f"OpenSpec 文件里 {len(found) - own} 条", len(found) - own)) if n)
-        out = [self._warning(v) + f"项目「{v.project['name']}」的需求 {len(found)} 条（{where}）：", ""]
-        old = sum(r.archived for r in found)
-        for i, r in enumerate(found):  # 已归档的排在最后（load_openspec 的顺序）
-            if r.archived and (i == 0 or not found[i - 1].archived):
-                out += ["", f"已归档的变更里的 {old} 条（被后来的变更改过、删掉的只说是哪个变更；每条线最新的一版和现在的代码对照）："]
-            status = "OpenSpec 已归档" if r.archived else "OpenSpec" if r.source == "openspec" else r.status or "？"
-            out.append(f"- {r.id or '（没有编号）'}  {r.title}  [{status}]  功能线：{r.line or '（没写）'}")
-            if r.errors:
-                out.append(f"    读不懂（{r.file}）：{'；'.join(r.errors[:3])}")
-                continue
-            if r.later is not None:  # 后来的变更又动过这条线：只说是哪个变更，不和现在的代码比
-                n = r.later.next
-                see = (f"（get_requirement {n.req.id} 看那一版）" if n.kind in ("changed", "renamed")
-                       and n.req is not None and n.req.id else "")
-                out.append(f"    {rq.later_text(r)}{see}")
-                continue
-            cmp = rq.compare(r, v.graph)
-            if r.archived and not cmp.matches:  # 已归档的最新一版
-                out.append("    " + (rq.ARCHIVED_GONE if _no_line(cmp) else f"{_verdict(cmp)}——{rq.ARCHIVED_DRIFT}"))
-                continue
-            out.append("    " + (_req_verdict(r, cmp) + ("" if cmp.matches or _no_line(cmp) or r.deletes else "（get_requirement 看详情）")))
-        return _cap("\n".join(out), "需求太多：用 get_requirement 看具体的一条")
+        listed: list[tuple[rq.Requirement, list[str]]] = []
+        hidden = dict.fromkeys(_HIDDEN, 0)
+        for r in found:  # 已归档的排在最后（load_openspec 的顺序）
+            state, rows = self._requirement_rows(v, r)
+            if show == "all" or state == "bad" or (not r.archived and (show == "current" or state == "unread")):
+                listed.append((r, rows))
+            else:
+                hidden[("archived_" if r.archived else "") + state] += 1
+        head = f"项目「{v.project['name']}」的需求 {len(found)} 条（{where}）"
+        if show != "all":
+            left = "，".join(f"{_HIDDEN[k]} {n} 条" for k, n in hidden.items() if n)
+            other = "，show=\"mismatch\" 只看对不上的" if show == "current" else ""
+            head += f"；列出 {len(listed)} 条" + (f"，没有列出的 {sum(hidden.values())} 条：{left}（show=\"all\" 看全部{other}）" if left else "")
+        out = [self._warning(v) + head + "：", ""]
+        old = sum(r.archived for r, _ in listed)
+        for i, (r, rows) in enumerate(listed):
+            if r.archived and (i == 0 or not listed[i - 1][0].archived):
+                out += [*([""] if i else []), f"已归档的变更里的 {old} 条（被后来的变更改过、删掉的只说是哪个变更；每条线最新的一版和现在的代码对照）："
+                        if show == "all" else
+                        f"已归档的变更里，最新一版和现在的代码对不上的 {old} 条（可能是代码要改，也可能是设计过时了，由用户定）："]
+            out += rows
+        if not listed:
+            out.append("没有和代码对不上的需求。" if show == "mismatch" else
+                       "没有进行中的需求，已归档的每条功能线最新的一版都和代码对得上。")
+        return _cap("\n".join(out), "需求太多：不给 show（只列进行中的和对不上的），或用 get_requirement 看具体的一条")
+
+    def _requirement_rows(self, v: _View, r: rq.Requirement) -> tuple[str, list[str]]:
+        """list_requirements 里一条需求的两行，和它算哪一种：unread（读不懂）/ history（已归档、后来被别的变更改过、
+        删掉的：只说是哪个变更，不和现在的代码比）/ ok（对得上）/ bad（对不上）。"""
+        status = "OpenSpec 已归档" if r.archived else "OpenSpec" if r.source == "openspec" else r.status or "？"
+        head = f"- {r.id or '（没有编号）'}  {r.title}  [{status}]  功能线：{r.line or '（没写）'}"
+        if r.errors:
+            return "unread", [head, f"    读不懂（{r.file}）：{'；'.join(r.errors[:3])}"]
+        if r.later is not None:
+            n = r.later.next
+            see = (f"（get_requirement {n.req.id} 看那一版）" if n.kind in ("changed", "renamed")
+                   and n.req is not None and n.req.id else "")
+            return "history", [head, f"    {rq.later_text(r)}{see}"]
+        cmp = rq.compare(r, v.graph)
+        if r.archived and not cmp.matches:  # 已归档的最新一版
+            return "bad", [head, "    " + (rq.ARCHIVED_GONE if _no_line(cmp) else
+                                           f"{_verdict(cmp)}——{rq.ARCHIVED_DRIFT}（get_requirement 看详情）")]
+        detail = "" if cmp.matches or _no_line(cmp) or r.deletes else "（get_requirement 看详情）"
+        return "ok" if cmp.matches else "bad", [head, "    " + _req_verdict(r, cmp) + detail]
 
     def _requirement(self, v: _View, ref: str) -> rq.Requirement:
         found = rq.load_requirements(Path(v.project["root"]))

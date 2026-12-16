@@ -227,6 +227,22 @@ def test_list_projects_shows_lines_and_staleness(tools, shop, store):
     assert not out.startswith("⚠")
 
 
+def test_a_change_outside_every_line_is_a_one_line_note_not_a_warning(tools, shop):
+    """改动的文件都不在任何功能线上（语言包、脚本）：现有功能线的图不受影响，不用催着重新分析——结果开头只有一行附注，
+    不是"⚠ 代码已变更……先调用 analyze_project"。改到功能线上的文件时照旧是警告。"""
+    (shop / "app" / "locales.py").write_text("EN = {'hello': 'Hello'}\n", encoding="utf-8")
+    out = tools.list_flows()
+    assert out.splitlines()[0] == ("（代码在分析之后改过：改 0、增 1、删 0 个文件，都不在任何功能线上，现有功能线的图一般不受影响；"
+                                   "新写了入口再调用 analyze_project。）")
+    assert "⚠" not in out and "先调用 analyze_project" not in out and "## " in out
+    assert "涉及的功能线：无（改动的文件不在任何功能线上）" in tools.project_status()  # 详情照旧在 project_status 里
+    touch(shop)
+    assert tools.list_flows().startswith("⚠ 代码已变更（改 1、增 1、删 0 个文件），图可能过期。涉及功能线：")
+    tools.analyze_project()
+    (shop / "app" / "locales.py").write_text("EN = {}\n", encoding="utf-8")
+    assert tools.get_flow(flow="下单").startswith("（代码在分析之后改过：改 1、增 0、删 0 个文件，都不在任何功能线上")
+
+
 def test_list_projects_when_empty(store, tmp_path):
     out = Tools(store, cwd=tmp_path).list_projects()
     assert "还没有添加项目" in out and "analyze_project" in out
@@ -621,7 +637,7 @@ def test_unseen_changes_add_up_and_analyze_says_what_changed_since_the_last_anal
     assert "is_vip(order)" in whole and "lacks_stock(stock)" in whole
     touch(shop)  # 只改格式：相对上一次没变，之前的变化还在
     third = tools.analyze_project()
-    assert "相对上一次：流程没有变化（改的是格式、注释或流程以外的代码）" in third and "之前还有没看的流程变化" in third
+    assert "相对上一次：流程没有变化（改的是格式、注释、节点的标题或流程以外的代码）" in third and "之前还有没看的流程变化" in third
     head = store.latest_analysis(pid(store))
     assert acknowledge_changes(store, pid(store), head["id"])["kind"] == "ok"
     orders = shop / "app" / "orders.py"  # 把守卫加回去
@@ -634,6 +650,23 @@ def test_unseen_changes_add_up_and_analyze_says_what_changed_since_the_last_anal
     later = tools.diff_flows()
     assert f"相对上次标为已看时（{mcp_tools._when(head['created_at'])}）的流程变化：" in later
     assert "is_vip(order)" not in later and "lacks_stock(stock)" in later
+
+
+def test_list_flows_says_once_what_the_unseen_mark_means_and_who_clears_it(tools, store, shop):
+    """功能线行尾的"⚑ 有未看的流程变化"是给人审阅用的记号：列表开头说一次从什么时候算起、谁来清（用户在平台上标为已看），
+    AI 不用处理。没有带记号的线时不说。"""
+    assert "⚑" not in tools.list_flows()
+    add_vip_branch(shop)
+    tools.analyze_project()
+    out = tools.list_flows()
+    created = store.get_project(pid(store))["created_at"]
+    [note] = [ln for ln in out.splitlines() if ln.startswith("⚑ ")]
+    assert note == (f"⚑ 是给人审阅用的记号：相对第一次分析（{mcp_tools._when(created)}）流程有变化的功能线。用户在平台界面上"
+                    "点「标为已看」才清，AI 不用处理；要看变了什么用 diff_flows。")
+    assert out.index(note) < out.index("## ") and "  ⚑ 有未看的流程变化（改动）" in out
+    assert "⚑" not in tools.list_flows(query="不存在的线") and "⚑" not in tools.list_flows(group="没有这个分组")
+    assert acknowledge_changes(store, pid(store))["kind"] == "ok"
+    assert "⚑" not in tools.list_flows()
 
 
 def test_change_reverted_before_ack_is_not_called_a_comparison_failure(tools, store, shop):
@@ -662,7 +695,7 @@ def test_diffs_show_overridden_line_titles(tools, store, shop):
 
 def test_reanalyze_says_when_the_comparison_failed(tools, store, shop, monkeypatch):
     touch(shop)  # 只加了注释：图变了（指纹），流程没变
-    assert "相对上一次：流程没有变化（改的是格式、注释或流程以外的代码）" in tools.analyze_project()
+    assert "相对上一次：流程没有变化（改的是格式、注释、节点的标题或流程以外的代码）" in tools.analyze_project()
 
     def broken(*args):
         raise RuntimeError("比较坏了")
@@ -1215,6 +1248,50 @@ def test_requirements_list_read_and_compare(example, store, tools):
     assert "够得上的状态是「已实现」" in covered  # 有一个结局没测到：到不了"已完成"
 
 
+def test_reanalyze_names_the_requirements_whose_design_stopped_matching(example):
+    """改了流程代码、重新分析：这次变化之前设计和代码对得上、之后对不上的需求列出来（哪里不一样、在这次的变更里重画）。
+    流程没变、本来就对不上的不再说；改回去之后不说；写一行的 summary 里也有。"""
+    t, root, _pid = example
+    code = root / "transfer_workflow.py"
+    src = code.read_text(encoding="utf-8")
+    (root / ".pystepmap/requirements/R002-坏的.md").write_text("# 坏的\n- 编号：R002\n- 状态：草稿\n", encoding="utf-8")
+    renamed = src.replace('@node(title="冻结资金")', '@node(title="冻结转出方资金")')
+    assert renamed != src
+    code.write_text(renamed, encoding="utf-8")
+    out = t.analyze_project()
+    assert "这次分析之后，1 条需求的设计和代码对不上了（上一次分析时还对得上）：" in out
+    assert "相对上一次：流程没有变化（改的是格式、注释、节点的标题或流程以外的代码）" in out  # 只改标题不算流程变化：照样提醒
+    assert "- R001「账户转账」（功能线 账户转账）：标题不一样：设计里的步骤「冻结资金」，实现里同一个位置上是「冻结转出方资金」" in out
+    assert "重画" in out and "save_requirement" in out and "get_requirement" in out
+    assert "对不上了" not in t.analyze_project()  # 流程没有再变
+    code.write_text(renamed.replace('@node(title="执行转账")', '@node(title="执行划转")'), encoding="utf-8")
+    again = t.analyze_project()
+    assert "已重新分析" in again and "对不上了" not in again  # 本来就对不上：不是这次弄的
+    code.write_text(src, encoding="utf-8")
+    assert "对不上了" not in t.analyze_project()  # 改回去了：又对得上
+    code.write_text(renamed, encoding="utf-8")
+    brief = t.analyze_project(detail="summary")
+    assert "这次分析之后，1 条需求的设计和代码对不上了" in brief and "- R001「账户转账」" in brief
+
+
+def test_reanalyze_does_not_ask_to_redraw_a_line_that_another_requirement_already_matches(example):
+    """照新的设计改了代码：同一条功能线的旧设计对不上了，但新的那一条对得上——这条线有一版对得上的设计，不用提醒重画。
+    功能线几处不一样时写第一处和另有几处。"""
+    t, root, _pid = example
+    code = root / "transfer_workflow.py"
+    src = code.read_text(encoding="utf-8")
+    old = (root / ".pystepmap/requirements/R001-账户转账.md").read_text(encoding="utf-8")
+    flow = old.split("```flow\n", 1)[1].split("```", 1)[0]
+    t.save_requirement(title="冻结换个说法", line="账户转账", status="已确认", flow=flow.replace("步骤：冻结资金", "步骤：冻结转出方资金"))
+    code.write_text(src.replace('@node(title="冻结资金")', '@node(title="冻结转出方资金")'), encoding="utf-8")
+    assert "对不上了" not in t.analyze_project()
+    code.write_text(src.replace('@node(title="冻结资金")', '@node(title="冻结")').replace('title="转账完成"', 'title="转好了"'),
+                    encoding="utf-8")
+    out = t.analyze_project()
+    assert "这次分析之后，1 条需求的设计和代码对不上了" in out and "- R002「冻结换个说法」" in out and "；另有 1 处" in out
+    assert "- R001" not in out  # 上一次就对不上了
+
+
 def test_a_mismatching_requirement_still_shows_the_design(example):
     t, root, _ = example
     req = root / ".pystepmap" / "requirements" / "R001-账户转账.md"
@@ -1583,6 +1660,10 @@ def _shipped_flow(root: Path) -> str:
     return own.split("```flow\n", 1)[1].split("```", 1)[0]
 
 
+_FLOW_OF_TRANSFER = (TRANSFER / ".pystepmap" / "requirements" / "R001-账户转账.md").read_text(encoding="utf-8").split(
+    "```flow\n", 1)[1].split("```", 1)[0]
+
+
 def _archive(root: Path, change: str, text: str) -> None:
     folder = root / "openspec" / "changes" / change
     folder.mkdir(parents=True, exist_ok=True)
@@ -1596,7 +1677,7 @@ def test_archived_requirements_say_which_later_change_changed_or_deleted_them(ex
     _archive(root, "archive/2026-01-02-b", f"## 流程\n\n```flow\n功能线：账户转账\n{flow}```\n")
     _archive(root, "archive/2026-01-03-c", "### 别的线（删除）\n\n整条删掉。\n")
     _archive(root, "archive/2026-01-01-gone", "## 流程\n\n```flow\n功能线：没有的线\n步骤：x\n结局（成功）：好\n```\n")
-    out = t.list_requirements()
+    out = t.list_requirements(show="all")
     assert "已归档的变更里的 3 条（被后来的变更改过、删掉的只说是哪个变更；每条线最新的一版和现在的代码对照）：" in out
     assert "    后来在 b（2026-01-02）里改过（get_requirement archive/2026-01-02-b 看那一版）" in out
     assert f"    {rq.ARCHIVED_GONE}" in out and "还没有实现" not in out
@@ -1604,6 +1685,45 @@ def test_archived_requirements_say_which_later_change_changed_or_deleted_them(ex
     assert "状态：已归档（OpenSpec 归档的变更）" in one and "后来：后来在 b（2026-01-02）里改过" in one
     assert "- 后来加了步骤「冻结资金」" in one and "那一版：get_requirement archive/2026-01-02-b" in one
     assert "对照：" not in one and "测试走到" not in one and "不算问题" not in one
+
+
+def test_list_requirements_shows_what_is_in_progress_and_what_no_longer_matches_unless_asked_for_all(example):
+    """不给 show：只列进行中的（不在归档里的）和已归档里最新一版跟代码对不上的；历史版本、对得上的归档只给个数，写在
+    最前面（输出被截断时也在）。show="mismatch" 只列对不上的，show="all" 全部。"""
+    t, root, _ = example
+    flow = _shipped_flow(root)
+    block = "## 流程\n\n```flow\n功能线：{line}\n{flow}```\n"
+    _archive(root, "archive/2026-01-01-a", block.format(line="账户转账", flow=flow.replace("步骤：冻结资金\n", "")))
+    _archive(root, "archive/2026-01-02-b", block.format(line="账户转账", flow=flow))
+    _archive(root, "archive/2026-01-01-gone", block.format(line="没有的线", flow="步骤：x\n结局（成功）：好\n"))
+    _archive(root, "archive/2026-01-01-bad", "## 流程\n\n```flow\n功能线：账户转账\n乱写\n```\n")
+    _archive(root, "add-x", block.format(line="新的线", flow="步骤：x\n结局（成功）：好\n"))
+    out = t.list_requirements()
+    head = out.splitlines()[0]
+    assert head.startswith("项目「transfer」的需求 6 条（") and "列出 3 条" in head
+    assert "没有列出的 3 条：已归档、后来被别的变更改过或删掉的 1 条，已归档、最新一版和代码对得上的 1 条，已归档、读不懂的 1 条" in head
+    assert 'show="all" 看全部' in head and 'show="mismatch"' in head
+    assert "- R001  账户转账  [已确认]" in out and "- add-x  " in out and "    设计和实现对得上" in out
+    assert "已归档的变更里，最新一版和现在的代码对不上的 1 条" in out and "- archive/2026-01-01-gone  " in out
+    assert "archive/2026-01-01-a  " not in out and "archive/2026-01-02-b  " not in out and "archive/2026-01-01-bad  " not in out
+    only = t.call("list_requirements", {"show": "mismatch"})
+    assert "- add-x  " in only and "- archive/2026-01-01-gone  " in only and "- R001  " not in only
+    assert "列出 2 条" in only and "和代码对得上的 1 条" in only and 'show="mismatch"' not in only
+    everything = t.list_requirements(show="all")
+    for rid in ("R001", "add-x", "archive/2026-01-01-a", "archive/2026-01-02-b", "archive/2026-01-01-gone", "archive/2026-01-01-bad"):
+        assert f"- {rid}  " in everything
+    assert "没有列出" not in everything
+    with pytest.raises(ToolError, match="show 要是 current、mismatch、all 之一"):
+        t.list_requirements(show="open")
+
+
+def test_list_requirements_says_so_when_nothing_needs_listing(example):
+    t, root, _ = example
+    (root / ".pystepmap/requirements/R001-账户转账.md").unlink()
+    _archive(root, "archive/2026-01-02-b", f"## 流程\n\n```flow\n功能线：账户转账\n{_FLOW_OF_TRANSFER}```\n")
+    out = t.list_requirements()
+    assert "没有进行中的需求，已归档的每条功能线最新的一版都和代码对得上" in out and "没有列出的 1 条" in out
+    assert "没有和代码对不上的需求" in t.list_requirements(show="mismatch")
 
 
 def test_the_newest_archived_version_that_drifted_tells_the_ai_not_to_fix_it_alone(example):
@@ -1636,7 +1756,7 @@ def test_get_requirement_shows_the_line_history_in_one_line(example):
     assert "这条功能线的变化：a（2026-01-01，这一版）→ b（2026-01-02，改名为「账户转账」）" in one
     assert "后来：后来在 b（2026-01-02）里改名为「账户转账」" in one
     assert "注意：是按 b（2026-01-02）的正文认出来的：「「按余额转账」改名为「账户转账」」" in one
-    listed = t.list_requirements()
+    listed = t.list_requirements(show="all")
     assert "    后来在 b（2026-01-02）里改名为「账户转账」（get_requirement archive/2026-01-02-b 看那一版）" in listed
 
 def test_openspec_instructions_say_how_to_delete_a_line_and_to_redraw_when_the_flow_or_titles_change():

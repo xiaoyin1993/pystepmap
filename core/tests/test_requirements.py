@@ -414,6 +414,142 @@ def test_a_function_without_return_matches_a_designed_fall_off_outcome(tmp_path)
     assert "执行到函数末尾" in named.differences[0].text and "outcome" in named.differences[0].text
 
 
+# ---------- 标题不一样（位置相同） ----------
+
+GROUPS = '''\
+from pystepkit import condition, outcome, step, workflow
+
+
+@step(title="查分组")
+def load_group(gid): ...
+
+
+@condition(title="分组不存在？")
+def group_missing(group): ...
+
+
+@step(title="通知管理员")
+def tell_admin(group): ...
+
+
+@step(title="把分组里的成员和服务 Key 移到未分组并删除分组")
+def remove_group(group): ...
+
+
+@workflow(title="删除分组")
+def delete_group(gid):
+    group = load_group(gid)
+    if group_missing(group):
+        return outcome("failed", title="分组不存在")
+    tell_admin(group)
+    return remove_group(group)
+'''
+OLD_STEP = "把分组里的成员移到未分组并删除分组"
+NEW_STEP = "把分组里的成员和服务 Key 移到未分组并删除分组"
+GROUPS_FLOW = f"""\
+步骤：查分组
+判断：分组不存在？
+  是：
+    结局（失败）：分组不存在
+步骤：通知管理员
+步骤：{OLD_STEP}
+结局（成功）：返回「{OLD_STEP}」的结果
+"""
+
+
+def groups_cmp(tmp_path, flow: str, code: str = GROUPS) -> rq.Comparison:
+    (tmp_path / "groups.py").write_text(code, encoding="utf-8")
+    r = rq.parse_requirement(rq.render_requirement(rq.Requirement("R001", "删除分组", "已确认", "删除分组", "", flow)))
+    assert r.errors == []
+    return rq.compare(r, analyze_project(tmp_path))
+
+
+def test_a_retitled_step_and_the_outcome_named_after_it_are_one_difference(tmp_path):
+    """步骤改了标题、设计没有重画：`return 步骤()` 的结局标题是从步骤标题来的，按标题配对会报成"步骤少一个、多一个，
+    结局少一个、多一个"。位置相同、只有标题不一样的合成一处，跟着变的结局并进去；设计的那个结局照样找得到实现里的节点
+    （有没有测试走到看得出来）。"""
+    cmp = groups_cmp(tmp_path, GROUPS_FLOW)
+    [d] = cmp.differences
+    assert (d.kind, d.type, d.title) == ("retitled", "step", OLD_STEP) and d.node.startswith("step:")
+    assert d.text == (f"标题不一样：设计里的步骤「{OLD_STEP}」，实现里同一个位置上是「{NEW_STEP}」；"
+                      f"结局「返回「{OLD_STEP}」的结果」跟着是「返回「{NEW_STEP}」的结果」")
+    assert d.folded == [("end", f"返回「{OLD_STEP}」的结果")]
+    assert not cmp.matches and cmp.notes == []
+    assert cmp.outcomes[-1][:2] == (f"返回「{OLD_STEP}」的结果", "ok") and cmp.outcomes[-1][2].startswith("end:")
+    assert groups_cmp(tmp_path, GROUPS_FLOW.replace(OLD_STEP, NEW_STEP)).matches
+
+
+def test_a_retitled_condition_or_outcome_is_one_difference_and_its_paths_are_still_compared(tmp_path):
+    """判断、结局改了标题也一样合成一处；经过它的路照样比走向（不再说"实现里没有这个判断，走向没有比"）。"""
+    cond = groups_cmp(tmp_path, GROUPS_FLOW.replace("判断：分组不存在？", "判断：找不到分组？").replace(OLD_STEP, NEW_STEP))
+    assert kinds(cond) == [("retitled", "找不到分组？")] and cond.notes == []
+    assert "实现里同一个位置上是「分组不存在？」" in cond.differences[0].text and cond.differences[0].node.startswith("cond:")
+    end = groups_cmp(tmp_path, GROUPS_FLOW.replace("结局（失败）：分组不存在", "结局（失败）：没有这个分组").replace(OLD_STEP, NEW_STEP))
+    assert kinds(end) == [("retitled", "没有这个分组")] and end.differences[0].folded == []
+    # 标题不一样、走的分支也不一样：位置不相同，照旧分开报
+    other = groups_cmp(tmp_path, GROUPS_FLOW.replace("判断：分组不存在？\n  是：", "判断：找不到分组？\n  否：").replace(OLD_STEP, NEW_STEP))
+    assert "retitled" not in {k for k, _ in kinds(other)} and ("missing", "找不到分组？") in kinds(other)
+
+
+def test_only_nodes_in_the_same_place_count_as_retitled(tmp_path):
+    """设计里缺的和实现里多的不在同一个位置（一个在前、一个在后）时照旧分开报；结局的分类不一样的也不算。"""
+    moved = groups_cmp(tmp_path, GROUPS_FLOW.replace("步骤：通知管理员\n", "").replace("步骤：查分组\n", "步骤：告诉管理员\n步骤：查分组\n")
+                       .replace(OLD_STEP, NEW_STEP))
+    assert sorted(kinds(moved)) == [("extra", "通知管理员"), ("missing", "告诉管理员")]
+    kind = groups_cmp(tmp_path, GROUPS_FLOW.replace("结局（失败）：分组不存在", "结局（跳过）：没有这个分组").replace(OLD_STEP, NEW_STEP))
+    assert sorted(kinds(kind)) == [("extra", "分组不存在"), ("missing", "没有这个分组")]
+
+
+def test_two_candidates_in_the_same_place_stay_apart_unless_the_outcome_tells_which(tmp_path):
+    """同一个位置上实现里多出来两个步骤：分不清设计的那一步是哪个，照旧分开报（宁可认不出，不认错，不按标题像不像猜）。
+    设计里"返回这一步的结果"的结局在实现里跟着另一个标题出现时，就知道是哪一个：另一个照旧是多出来的。"""
+    two = GROUPS.replace("    tell_admin(group)\n", "    tell_admin(group)\n    write_audit(group)\n").replace(
+        '@step(title="通知管理员")', '@step(title="记审计日志")\ndef write_audit(group): ...\n\n\n@step(title="通知管理员")')
+    apart = groups_cmp(tmp_path, GROUPS_FLOW.replace("步骤：通知管理员", "步骤：告诉管理员").replace(OLD_STEP, NEW_STEP), two)
+    assert sorted(kinds(apart)) == [("extra", "记审计日志"), ("extra", "通知管理员"), ("missing", "告诉管理员")]
+    told = groups_cmp(tmp_path, GROUPS_FLOW.replace("步骤：通知管理员\n", "").replace(OLD_STEP, "清空"))
+    assert sorted(kinds(told)) == [("extra", "通知管理员"), ("retitled", "清空")]
+    assert told.differences[0].folded == [("end", "返回「清空」的结果")]
+
+
+TINY = '''\
+from pystepkit import outcome, step, workflow
+
+
+@step(title="导出成员名单")
+def export(gid): ...
+
+
+@workflow(title="导出")
+def export_members(gid):
+    return export(gid)
+
+
+@workflow(title="清理")
+def clean(gid):
+    export(gid)
+    return outcome("ok", title="清理完了")
+'''
+
+
+def test_without_any_matching_node_only_a_step_with_its_own_outcome_counts_as_retitled(tmp_path):
+    """设计的节点一个都没对上时，"位置相同"没有依据，不配（照旧分开报，并提示多半是标题对不上）；只有一步、返回这一步
+    的结果的入口例外：结局的标题跟着步骤一起变了，认得出是同一步。"""
+    (tmp_path / "tiny.py").write_text(TINY, encoding="utf-8")
+    graph = analyze_project(tmp_path)
+
+    def cmp_of(line: str, flow: str) -> rq.Comparison:
+        r = rq.parse_requirement(rq.render_requirement(rq.Requirement("R001", "小", "已确认", line, "", flow)))
+        assert r.errors == []
+        return rq.compare(r, graph)
+
+    own = cmp_of("导出", "步骤：导出名单\n结局（成功）：返回「导出名单」的结果")
+    assert kinds(own) == [("retitled", "导出名单")] and own.differences[0].folded == [("end", "返回「导出名单」的结果")]
+    loose = cmp_of("清理", "步骤：导出名单\n结局（成功）：都清掉了")
+    assert sorted(kinds(loose)) == [("extra", "导出成员名单"), ("extra", "清理完了"), ("missing", "导出名单"), ("missing", "都清掉了")]
+    assert "一个都没配上" in loose.notes[0]
+
+
 # ---------- 删除块、（删除）标题 ----------
 
 def test_a_deletion_block_is_a_requirement_that_checks_the_line_is_gone(tmp_path, shipped, graph):

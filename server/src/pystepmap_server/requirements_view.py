@@ -42,7 +42,7 @@ def requirements_view(root: Path, graph: ProjectGraph, missed: Missed | None, ba
     archived（OpenSpec 已归档的变更里的：当时的设计）、deletes（删除块：没有设计图，对照反过来）、design_line（它在
     graph 里的功能线 id，读不懂、删除块时 None）、comparison（读不懂、有 later 时 None）、reachable_status、later、
     unordered、also_changing。comparison：line_sid、line_title、matches、differences（kind、text、type、title、node——实现里的
-    节点 sid、design_nodes——设计图里对应的节点 sid）、notes、outcomes。later（已归档、后来的变更又动过这条线；没有时
+    节点 sid、design_nodes——设计图里对应的节点 sid，retitled 连同并进它的结局）、notes、outcomes。later（已归档、后来的变更又动过这条线；没有时
     None）：next / latest（change、label、kind changed|deleted、id——那一版需求的编号，只有"（删除）"小节时是那个变更的第一条
     需求，都没有时 None、file、to——renamed 的新名字、evidence——从正文认出来的原句）、text、differences（同上的形状，
     later_removed / later_kind 带这一版设计图上的节点）、notes。history（已归档、specs/ 的这条线从第一版到最后的整条变化，
@@ -93,7 +93,8 @@ def requirements_view(root: Path, graph: ProjectGraph, missed: Missed | None, ba
             item["comparison"] = {
                 "line_sid": cmp.line_sid, "line_title": cmp.line_title, "matches": cmp.matches, "notes": cmp.notes,
                 "differences": [{"kind": d.kind, "text": d.text, "type": d.type, "title": d.title, "node": d.node,
-                                 "design_nodes": sids.get((d.type, rq._norm(d.title)), []) if d.kind != "extra" else []}
+                                 "design_nodes": [sid for kind, title in [(d.type, d.title), *d.folded]
+                                                  for sid in sids.get((kind, rq._norm(title)), [])] if d.kind != "extra" else []}
                                 for d in cmp.differences],
                 "outcomes": outcomes}
             item["reachable_status"] = rq.reachable_status(r, cmp, covered)

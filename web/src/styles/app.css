@@ -1205,6 +1205,7 @@ code {
   color: var(--ok);
   background: color-mix(in srgb, var(--ok) 12%, transparent);
 }
+.rq-kind.k-retitled,
 .rq-kind.k-kind,
 .rq-kind.k-order,
 .rq-kind.k-other,

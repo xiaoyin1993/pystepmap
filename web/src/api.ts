@@ -589,12 +589,14 @@ export type ProgressFn = (received: number, total: number | null) => void
 // 需求（GET /requirements，server/src/pystepmap_server/requirements_view.py 的形状，字段名原样）
 
 /**
- * 对照出来的一处差异：少了 / 多了 / 结局分类不一样 / 走向不一致 / 功能线找不到 / 删除块的功能线还在（not_deleted）；
+ * 对照出来的一处差异：少了 / 多了 / 位置相同只有标题不一样（retitled）/ 结局分类不一样 / 走向不一致 / 功能线找不到 /
+ * 删除块的功能线还在（not_deleted）；
  * 已归档的设计和后来那一版比：后来去掉了 / 后来加了 / 结局后来改了分类（later_*）；不认识的（新版后端）为 other
  */
 export type ReqDiffKind =
   | 'missing'
   | 'extra'
+  | 'retitled'
   | 'kind'
   | 'order'
   | 'no_line'
@@ -611,9 +613,9 @@ export interface ReqDifference {
   /** 节点类型 step / cond / loop / end（no_line 为空串） */
   type: string
   title: string
-  /** extra、kind：实现里那个节点的 sid；别的为空串 */
+  /** extra、kind、retitled：实现里那个节点的 sid；别的为空串 */
   node: string
-  /** 设计图里对应的节点 sid（extra 为空） */
+  /** 设计图里对应的节点 sid（extra 为空；retitled 连同标题跟着它变的结局） */
   design_nodes: string[]
 }
 
@@ -1227,6 +1229,7 @@ function parseTestCommand(v: unknown): TestCommand {
 const REQ_DIFF_KINDS: readonly ReqDiffKind[] = [
   'missing',
   'extra',
+  'retitled',
   'kind',
   'order',
   'no_line',

@@ -357,13 +357,14 @@ export function designOutcomeSid(graph: ProjectGraph | null, r: Requirement | nu
 // 设计图上的标记
 
 /**
- * 画在设计图节点上的：少了（红）、结局分类不一样、走向不一致（琥珀）；已归档、后来改过的：这个节点后来去掉了、
+ * 画在设计图节点上的：少了（红）、位置相同只有标题不一样、结局分类不一样、走向不一致（琥珀）；已归档、后来改过的：这个节点后来去掉了、
  * 这个结局后来改了分类（灰）
  */
-export type ReqMarkKind = 'missing' | 'kind' | 'order' | 'later_removed' | 'later_kind'
-const MARK_ORDER: ReqMarkKind[] = ['missing', 'kind', 'order', 'later_removed', 'later_kind']
+export type ReqMarkKind = 'missing' | 'retitled' | 'kind' | 'order' | 'later_removed' | 'later_kind'
+const MARK_ORDER: ReqMarkKind[] = ['missing', 'retitled', 'kind', 'order', 'later_removed', 'later_kind']
 export const REQ_MARK_LABEL: Record<ReqMarkKind, string> = {
   missing: '还没有实现',
+  retitled: '标题不一样',
   kind: '分类不一样',
   order: '走向不一致',
   later_removed: '后来去掉了',
@@ -371,7 +372,7 @@ export const REQ_MARK_LABEL: Record<ReqMarkKind, string> = {
 }
 
 export interface ReqNodeMark {
-  /** 按 少了、分类、走向 排好；第一个决定颜色 */
+  /** 按 少了、标题、分类、走向 排好；第一个决定颜色 */
   kinds: ReqMarkKind[]
   /** 节点上方的一句（几种都有时用"·"连起来） */
   label: string
@@ -393,7 +394,7 @@ export const emptyReqMarks = (): ReqViewMarks => ({ nodes: new Map(), counts: ne
 const isMarkKind = (k: ReqDiffKind): k is ReqMarkKind => (MARK_ORDER as string[]).includes(k)
 
 /**
- * 设计图的视图上要标出来的节点：每处 少了 / 分类 / 走向 的差异按 design_nodes 落到设计图的节点上（走向、分类落在那
+ * 设计图的视图上要标出来的节点：每处 少了 / 标题 / 分类 / 走向 的差异按 design_nodes 落到设计图的节点上（走向、分类落在那
  * 条路的结局上）。节点在折叠着的分支里时数到占位上。对得上、读不懂时什么都不标。设计图只有一个函数（根卡片），
  * 节点在画布上的 id 是"<根卡片 id>/<节点 sid>"（viewmodel 的拼法）。
  */
@@ -474,6 +475,7 @@ export function reqVerdict(r: Requirement): ReqVerdict {
 export const REQ_DIFF_NAME: Record<ReqDiffKind, string> = {
   missing: '少了',
   extra: '多了',
+  retitled: '标题',
   kind: '分类',
   order: '走向',
   no_line: '功能线',
@@ -491,7 +493,7 @@ export interface ReqDiffRow {
   text: string
   /** 设计图上对应的节点 sid（点了在设计图上看）；没有时为空 */
   design: string[]
-  /** extra：实现里那个节点的 sid（点了到功能线上看）；别的为空串 */
+  /** extra、retitled：实现里那个节点的 sid（点了到功能线上看）；别的为空串 */
   impl: string
 }
 
@@ -504,7 +506,7 @@ export function reqDiffRows(r: Requirement): ReqDiffRow[] {
       name: REQ_DIFF_NAME[d.kind],
       text: d.text,
       design: d.design_nodes,
-      impl: d.kind === 'extra' ? d.node : '',
+      impl: d.kind === 'extra' || d.kind === 'retitled' ? d.node : '',
     }))
 }
 

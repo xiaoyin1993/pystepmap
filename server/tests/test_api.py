@@ -1358,6 +1358,25 @@ def test_requirements_endpoint_lists_them_with_comparison_and_a_design_graph(cli
     error_of(client.get("/api/projects/nope/requirements"), 404)
 
 
+def test_a_retitled_difference_points_at_the_step_and_the_outcome_folded_into_it(tmp_path):
+    """位置相同、只有标题不一样的一处差异：node 是实现里那个节点，design_nodes 是设计图上的这一步和并进它的那个结局
+    （两个都标出来）。"""
+    from pystepmap import requirements as rq
+    from pystepmap_server.requirements_view import requirements_view
+
+    (tmp_path / "groups.py").write_text(
+        'from pystepkit import step, workflow\n\n\n@step(title="删除分组和服务 Key")\ndef remove(gid): ...\n\n\n'
+        '@step(title="查分组")\ndef load(gid): ...\n\n\n'
+        '@workflow(title="删除分组")\ndef delete_group(gid):\n    load(gid)\n    return remove(gid)\n', encoding="utf-8")
+    rq.save_requirement(tmp_path, title="删除分组", line="删除分组", description="", status="已确认",
+                        flow="步骤：查分组\n步骤：删除分组\n结局（成功）：返回「删除分组」的结果")
+    [r] = requirements_view(tmp_path, analyze_project(tmp_path), None, None)["requirements"]
+    [diff] = r["comparison"]["differences"]
+    assert (diff["kind"], diff["type"], diff["title"]) == ("retitled", "step", "删除分组") and diff["node"].startswith("step:")
+    assert [sid.split(":")[0] for sid in diff["design_nodes"]] == ["step", "end"]
+    assert r["comparison"]["outcomes"][0]["node"].startswith("end:") and r["reachable_status"] == "已确认"
+
+
 def test_requirements_endpoint_says_which_later_change_changed_an_archived_design(client, example):
     """已归档的需求后来被别的变更改过：later 说是哪个变更、两版差在哪（落到这一版设计图的节点上），不再和代码对照；
     删除块：deletes、没有设计图、对照反过来。"""

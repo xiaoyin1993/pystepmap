@@ -197,7 +197,7 @@ class Resolver:
         if kind == "external" or isinstance(func.value, _LITERALS):
             return Resolved(None, "external", display)
         if isinstance(func.value, ast.Call) and isinstance(func.value.func, ast.Name) and func.value.func.id == "super":
-            return Resolved(None, "unresolved", display)  # 执行的是某个基类的方法：按名字推测多半推到调用方自己
+            return self._super_call(func.value, func.attr, ctx, mod, display)  # 执行的是某个基类的方法：不按名字推测
         return self._guess(func.attr, display, ctx)
 
     def symbol(self, e: ast.expr, mod: ModuleInfo, ctx: FunctionInfo | None) -> Sym:
@@ -297,6 +297,53 @@ class Resolver:
         if kind == "external":
             return Resolved(None, "external", display)
         return Resolved(None, "unresolved", display)
+
+    def _super_call(self, sup: ast.Call, name: str, ctx: FunctionInfo, mod: ModuleInfo, display: str) -> Resolved:
+        """super().name(...) / super(所在的类, self).name(...)：执行的是所在类后面那个基类的方法。沿项目内的基类找到就是它
+        （顺序同 _find_method；__init__ 同构造调用，不成步骤）；项目内的基类里都没有、而且每一级基类都认得出是项目内的类
+        还是项目外的符号（没写基类就是 object）时落在项目外。别的情形无法判断，不推测：不在方法本身里（内部函数）、
+        super 写的不是所在的类、有认不出的基类、所在的类有多继承的项目内子类（那种实例上"后面那个"可能是旁边那个
+        基类的方法）。"""
+        unknown = Resolved(None, "unresolved", display)
+        cls = mod.classes.get(ctx.cls) if ctx.cls else None
+        if cls is None or cls.methods.get(ctx.node.name) != ctx.key or sup.keywords:
+            return unknown
+        if sup.args and not (len(sup.args) == 2 and isinstance(sup.args[0], ast.Name) and sup.args[0].id == ctx.cls):
+            return unknown
+        if any(len(c.bases) > 1 for c in self._descendants(cls)):
+            return unknown
+        outside = True
+        for base in cls.bases:
+            b = self._base_class(base, mod)
+            if b is None:
+                outside = outside and self._external_base(base, mod)
+                continue
+            key = self._find_method(b, name, set())
+            if key:
+                return Resolved(key, "exact", display, constructor=name == "__init__")
+            outside = outside and self._bases_known(b, name, set())
+        return Resolved(None, "external", display) if outside else unknown
+
+    def _external_base(self, base: str, mod: ModuleInfo) -> bool:
+        """基类表达式（源码文本）是不是项目外的符号（内置的、第三方 / 标准库导入的；带下标的看下标前的部分）。"""
+        try:
+            expr = ast.parse(base, mode="eval").body
+        except SyntaxError:
+            return False
+        if isinstance(expr, ast.Subscript):
+            expr = expr.value
+        return self._sym(expr, mod, {}) == ("external",)
+
+    def _bases_known(self, cls: ClassInfo, name: str, seen: set[int]) -> bool:
+        """cls 和它的各级基类里都没有绑定 name，而且每个基类都认得出是项目内的类还是项目外的符号。"""
+        if id(cls) in seen:
+            return True
+        seen.add(id(cls))
+        if name in cls.methods or name in cls.aliases or name in cls.other_bindings:
+            return False  # 有这个名字却没被 _find_method 认（协议上的空方法、不是顶层 def 的绑定）：说不准
+        mod = self.index.modules[cls.file]
+        return all(self._bases_known(b, name, seen) if (b := self._base_class(base, mod)) is not None
+                   else self._external_base(base, mod) for base in cls.bases)
 
     def _cls_call(self, cls: ClassInfo, display: str) -> Resolved:
         """classmethod 里调用 cls(...)：运行时 cls 可能是这个类或它的任何项目内子类（直接、间接，含定义在函数里的）。
@@ -565,6 +612,12 @@ class Resolver:
             elif isinstance(n, ast.Import | ast.ImportFrom):  # 函数体里的 import 绑定局部名，盖过同名的模块级符号
                 for name, target in import_bindings(n, mod):
                     bind(name, self._lookup(target))
+            elif isinstance(n, ast.With | ast.AsyncWith):  # with 项目外的类(...) as x：x 是那个库给的对象
+                for item in n.items:
+                    if isinstance(item.optional_vars, ast.Name):
+                        handled.add(id(item.optional_vars))
+                        sym = self._inst_of_value(item.context_expr, mod, out)
+                        bind(item.optional_vars.id, sym if sym == ("external",) else None)
             elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and id(n) not in handled:
                 bind(n.id, None)
             for c in ast.iter_child_nodes(n):
@@ -575,11 +628,15 @@ class Resolver:
         return out
 
     def _inst_of_value(self, value: ast.expr, mod: ModuleInfo, local: dict[str, Sym]) -> Sym:
-        """x = ClassName(...) 才有类型。"""
+        """x = ClassName(...) 才有类型：项目内的类是它的实例；项目外的名字、最后一段大写开头的（smtplib.SMTP、导入的
+        Session：按写法当作类）是项目外的对象，它的方法落在项目外，不按名字推测到项目里同名的方法上。项目外的函数
+        （小写开头）的返回值说不准——copy.copy(项目里的对象)、next(...)——没有类型。"""
         if isinstance(value, ast.Call):
             f = self._sym(value.func, mod, local)
             if f and f[0] == "class":
                 return ("inst", f[1])
+            if f == ("external",) and _short(value.func)[:1].isupper():
+                return f
         return None
 
     def _inst_of_annotation(self, ann: ast.expr, mod: ModuleInfo) -> Sym:
