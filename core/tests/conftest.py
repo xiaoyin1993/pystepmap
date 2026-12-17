@@ -9,6 +9,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
 from pystepmap.analyze import analyze_project
 from pystepmap.build import build_function_graph
 from pystepmap.config import ProjectConfig
@@ -53,6 +54,13 @@ LOOKALIKES = """
     def bare(x):
         return outcome("failed")
 """
+
+
+@pytest.fixture(autouse=True)
+def _empty_platform_home(tmp_path_factory, monkeypatch):
+    """命令行有的子命令会读本机平台的数据目录（pystepmap requirements 拿平台上的分析看是不是换过引擎）：测试里指到一个
+    空目录，不碰真的 ~/.pystepmap。"""
+    monkeypatch.setenv("PYSTEPMAP_HOME", str(tmp_path_factory.mktemp("pystepmap-home")))
 
 
 def make_project(tmp_path: Path, files: dict[str, str]) -> Path:

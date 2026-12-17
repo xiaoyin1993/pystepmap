@@ -73,6 +73,7 @@ from .flows import add_project, home_conflict, is_analyzing, reanalyze_project
 from .followup import followups_for
 from .locks import holder
 from .merged import MergedView, merged_view, run_kind
+from .requirements_view import EngineSwitch, SwitchBreaks, engine_switch, stored_graph
 from .shared import FactsCache, Uncovered, containing_project, uncovered_of
 from .sources import SourceError, read_snippet, resolve_source_path, root_problem
 from .status import staleness
@@ -512,6 +513,7 @@ class Tools:
         self.cwd = Path(os.path.realpath(cwd)) if cwd is not None else None
         self._graphs: OrderedDict[int, ProjectGraph] = OrderedDict()
         self._facts_cache = FactsCache(store, FACTS_CACHE)
+        self._switch_breaks = SwitchBreaks(stored_graph(store))  # 哪些需求是换引擎弄得对不上的（不挤掉 _graphs 里的图）
         self._uncovered: OrderedDict[tuple[int, int], Uncovered] = OrderedDict()  # （分析，运行）→ 算好的结果
         self._lock = threading.Lock()
         self._analysing: set[str] = set()  # 这个进程里正在重新分析的项目 id
@@ -1569,8 +1571,10 @@ class Tools:
         where = "、".join(w for w, n in ((f"{rq.DIR}/ 里 {own} 条", own), (f"OpenSpec 文件里 {len(found) - own} 条", len(found) - own)) if n)
         listed: list[tuple[rq.Requirement, list[str]]] = []
         hidden = dict.fromkeys(_HIDDEN, 0)
+        cmps = {id(r): rq.compare(r, v.graph) for r in found if not r.errors and r.later is None}
+        _, broke = self._engine_broke(v, [r for r in found if id(r) in cmps and not cmps[id(r)].matches])
         for r in found:  # 已归档的排在最后（load_openspec 的顺序）
-            state, rows = self._requirement_rows(v, r)
+            state, rows = self._requirement_rows(v, r, cmps.get(id(r)), id(r) in broke)
             if show == "all" or state == "bad" or (not r.archived and (show == "current" or state == "unread")):
                 listed.append((r, rows))
             else:
@@ -1593,9 +1597,23 @@ class Tools:
                        "没有进行中的需求，已归档的每条功能线最新的一版都和代码对得上。")
         return _cap("\n".join(out), "需求太多：不给 show（只列进行中的和对不上的），或用 get_requirement 看具体的一条")
 
-    def _requirement_rows(self, v: _View, r: rq.Requirement) -> tuple[str, list[str]]:
+    def _engine_broke(self, v: _View, mismatched: list[rq.Requirement]) -> tuple[EngineSwitch | None, set[int]]:
+        """mismatched（读得懂、后来没被别的变更改过、现在对不上的）里换引擎弄得对不上的：(最近一次换引擎, id(需求) 的
+        集合)；没换过、都不是时 (None 或那次换引擎, 空集合)。出错时不拦着结果，记日志。"""
+        if not mismatched:
+            return None, set()
+        try:
+            sw = engine_switch(self.store.list_analyses(v.project["id"]), v.analysis["engine_version"])
+            return sw, set() if sw is None else self._switch_breaks.which(sw, mismatched, v.analysis["id"])
+        except Exception:
+            logger.exception("看需求是不是换引擎弄得对不上时出错")
+            return None, set()
+
+    def _requirement_rows(self, v: _View, r: rq.Requirement, cmp: rq.Comparison | None,
+                          engine: bool) -> tuple[str, list[str]]:
         """list_requirements 里一条需求的两行，和它算哪一种：unread（读不懂）/ history（已归档、后来被别的变更改过、
-        删掉的：只说是哪个变更，不和现在的代码比）/ ok（对得上）/ bad（对不上）。"""
+        删掉的：只说是哪个变更，不和现在的代码比）/ ok（对得上）/ bad（对不上）。cmp 是和现在的图对照过的结果（没有时
+        这里对照）；engine：它是换引擎弄得对不上的。"""
         status = "OpenSpec 已归档" if r.archived else "OpenSpec" if r.source == "openspec" else r.status or "？"
         head = f"- {r.id or '（没有编号）'}  {r.title}  [{status}]  功能线：{r.line or '（没写）'}"
         if r.errors:
@@ -1605,11 +1623,13 @@ class Tools:
             see = (f"（get_requirement {n.req.id} 看那一版）" if n.kind in ("changed", "renamed")
                    and n.req is not None and n.req.id else "")
             return "history", [head, f"    {rq.later_text(r)}{see}"]
-        cmp = rq.compare(r, v.graph)
+        if cmp is None:
+            cmp = rq.compare(r, v.graph)
+        why = "（换引擎之后才对不上，可能不是代码改了；get_requirement 看详情）" if engine else "（get_requirement 看详情）"
         if r.archived and not cmp.matches:  # 已归档的最新一版
             return "bad", [head, "    " + (rq.ARCHIVED_GONE if _no_line(cmp) else
-                                           f"{_verdict(cmp)}——{rq.ARCHIVED_DRIFT}（get_requirement 看详情）")]
-        detail = "" if cmp.matches or _no_line(cmp) or r.deletes else "（get_requirement 看详情）"
+                                           f"{_verdict(cmp)}——{rq.ARCHIVED_DRIFT}{why}")]
+        detail = "" if cmp.matches or ((_no_line(cmp) or r.deletes) and not engine) else why
         return "ok" if cmp.matches else "bad", [head, "    " + _req_verdict(r, cmp) + detail]
 
     def _requirement(self, v: _View, ref: str) -> rq.Requirement:
@@ -1672,6 +1692,10 @@ class Tools:
             where = f"（功能线 {cmp.line_title} [{cmp.line_sid}]）" if cmp.line_sid else ""
             out.append(f"对照：和实现有 {len(cmp.differences)} 处不一致{where}：")
             out += [f"- {d.text}" + (f"  [{d.node}]" if d.node else "") for d in cmp.differences]
+        if not cmp.matches:
+            sw, broke = self._engine_broke(v, [r])
+            if sw is not None and broke:
+                out.append(f"注意：{sw.text()}")
         out += [f"注意：{n}" for n in cmp.notes]
         if r.archived and not cmp.matches and not no_line:
             out.append(f"注意：{rq.ARCHIVED_DRIFT}。把不一致告诉用户，由用户定，不要自己去改代码或改归档文件。")

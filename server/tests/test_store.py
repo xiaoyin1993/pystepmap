@@ -713,6 +713,24 @@ def test_prune_also_keeps_the_base_of_the_latest(store):
     assert [a["id"] for a in store.list_analyses(pid)] == [latest, ids[3]]
 
 
+def test_prune_also_keeps_the_analyses_around_the_latest_engine_switch(store):
+    """换了引擎（升级了 pystepmap）：换之前的最后一次和换之后的第一次一直留着（需求页据此看出哪些需求是换引擎弄得
+    对不上的），到下一次换引擎为止。"""
+    def add(engine: str) -> int:
+        return store.add_analysis(pid, NewAnalysis(engine, {}, GRAPH))
+
+    pid, first = store.add_project(name="p", root="/p", config={}, analysis=analysis())
+    before = add("0.1.0")
+    after = add("0.2.0")
+    newer = [add("0.2.0") for _ in range(4)]
+    assert store.prune_analyses(pid, keep=2) == 3
+    assert [a["id"] for a in store.list_analyses(pid)] == [newer[3], newer[2], after, before]
+    again = add("0.3.0")  # 又换了一次：留的是这一次换的前后
+    assert store.prune_analyses(pid, keep=1) == 3
+    assert [a["id"] for a in store.list_analyses(pid)] == [again, newer[3]]
+    assert first not in [a["id"] for a in store.list_analyses(pid)]
+
+
 def test_add_get_list_delete_project(store):
     pid, aid = store.add_project(name="演示", root="/srv/demo", config={"exclude": ["x"]}, analysis=analysis(3))
     assert len(pid) >= 6 and pid.isalnum()

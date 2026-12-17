@@ -1358,6 +1358,49 @@ def test_requirements_endpoint_lists_them_with_comparison_and_a_design_graph(cli
     error_of(client.get("/api/projects/nope/requirements"), 404)
 
 
+def test_requirements_endpoint_marks_what_stopped_matching_when_the_engine_changed(client, example, monkeypatch):
+    """换引擎之前的最后一次分析对得上、换之后的第一次就对不上的需求：engine_switch 说是哪两次、引擎从什么换成什么，
+    可能是引擎引起的，不一定是代码改了。对得上的、换之前就对不上的没有。"""
+    url = f"/api/projects/{example['id']}/requirements"
+    store = client.app.state.store
+    [before] = store.list_analyses(example["id"])
+    code = example["root"] / "transfer_workflow.py"
+    code.write_text(code.read_text(encoding="utf-8").replace('@node(title="冻结资金")', '@node(title="冻结转出方资金")'),
+                    encoding="utf-8")
+    engine_in_process(monkeypatch, None)
+    monkeypatch.setattr(worker, "ENGINE_VERSION", "9.9.9+new")
+    assert client.post(f"/api/projects/{example['id']}/analyze").status_code == 200
+    after = store.latest_analysis(example["id"])["id"]
+    [r] = client.get(url).json()["requirements"]
+    assert r["comparison"]["matches"] is False
+    sw = r["engine_switch"]
+    assert (sw["before"], sw["after"], sw["from"], sw["to"]) == (before["id"], after, before["engine_version"], "9.9.9+new")
+    assert sw["text"].startswith(f"引擎换过（{before['engine_version']} → 9.9.9+new）：")
+    assert f"换之前的最后一次分析（#{before['id']}）时还对得上，换之后的第一次分析（#{after}）就对不上了" in sw["text"]
+    assert "不一定是代码改了" in sw["text"] and "按现在的图重画设计" in sw["text"]
+    assert client.post(f"/api/projects/{example['id']}/analyze").status_code == 200  # 之后再分析：照样标着
+    assert client.get(url).json()["requirements"][0]["engine_switch"]["after"] == after
+    req = example["root"] / ".pystepmap" / "requirements" / "R001-账户转账.md"
+    req.write_text(req.read_text(encoding="utf-8").replace("步骤：冻结资金", "步骤：冻结转出方资金"), encoding="utf-8")
+    [r] = client.get(url).json()["requirements"]
+    assert r["comparison"]["matches"] is True and r["engine_switch"] is None  # 照现在的图重画了设计
+
+
+def test_requirements_endpoint_does_not_blame_the_engine_for_what_broke_after_the_switch(client, example, monkeypatch):
+    """换引擎之后的第一次分析还对得上、后来改代码才对不上的：不是引擎引起的，不标。"""
+    url = f"/api/projects/{example['id']}/requirements"
+    engine_in_process(monkeypatch, None)
+    monkeypatch.setattr(worker, "ENGINE_VERSION", "9.9.9+new")
+    assert client.post(f"/api/projects/{example['id']}/analyze").status_code == 200
+    assert client.get(url).json()["requirements"][0]["comparison"]["matches"] is True
+    code = example["root"] / "transfer_workflow.py"
+    code.write_text(code.read_text(encoding="utf-8").replace('@node(title="冻结资金")', '@node(title="冻结转出方资金")'),
+                    encoding="utf-8")
+    assert client.post(f"/api/projects/{example['id']}/analyze").status_code == 200
+    [r] = client.get(url).json()["requirements"]
+    assert r["comparison"]["matches"] is False and r["engine_switch"] is None
+
+
 def test_a_retitled_difference_points_at_the_step_and_the_outcome_folded_into_it(tmp_path):
     """位置相同、只有标题不一样的一处差异：node 是实现里那个节点，design_nodes 是设计图上的这一步和并进它的那个结局
     （两个都标出来）。"""

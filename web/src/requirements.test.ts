@@ -103,6 +103,21 @@ describe('列表', () => {
     expect(row).toMatchObject({ title: 'R003-坏的需求.md', second: '没有写功能线', statusClass: 'st-other' })
   })
 
+  it('换引擎弄得对不上的：读后端的结果时留着 engine_switch（旧版后端没有、形状不对时为 null），列表标记的提示里带上那句', () => {
+    const raw = JSON.parse(readFileSync(new URL('./graph/fixtures/requirements.json', import.meta.url), 'utf8'))
+    const [a, b, c] = raw.requirements
+    const sw = { before: 3, after: 4, from: '0.3.0+aaaa', to: '0.4.0+bbbb', text: '引擎换过（0.3.0+aaaa → 0.4.0+bbbb）：……' }
+    const parsed = parseRequirements({ ...raw, requirements: [a, { ...b, engine_switch: sw }, { ...c, engine_switch: { before: 'x' } }] })
+    expect(parsed.requirements.map((r) => r.engine_switch)).toEqual([null, sw, null])
+    const marked = parsed.requirements[1]
+    expect(listMark(marked)).toEqual({
+      text: '4 处不一致',
+      tone: 'warn',
+      tip: `设计的流程和实现有 4 处不一致\n${sw.text}`,
+    })
+    expect(listMark(diff)?.tip).toBe('设计的流程和实现有 4 处不一致')
+  })
+
   it('读后端的结果时留着"已归档"；旧版后端没有这一项、写的不是 true 时不算已归档', () => {
     const raw = JSON.parse(readFileSync(new URL('./graph/fixtures/requirements.json', import.meta.url), 'utf8'))
     const [a, b, c] = raw.requirements

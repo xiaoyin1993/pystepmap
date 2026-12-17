@@ -681,6 +681,21 @@ export interface ReqNow {
   line_sid: string | null
 }
 
+/**
+ * 换引擎弄得对不上的需求（升级了 pystepmap）：换之前的最后一次分析（before）对得上，换之后的第一次（after）就对不上。
+ * 可能是新引擎认出的调用、节点的标题变了引起的，不一定是代码改了。
+ */
+export interface ReqEngineSwitch {
+  before: number
+  after: number | null
+  /** 换之前的引擎 */
+  from: string
+  /** 现在的引擎 */
+  to: string
+  /** 一句说明（后端写好的，和 MCP、命令行逐字一样） */
+  text: string
+}
+
 export interface ReqLater {
   /** 之后第一个动过这条线的 */
   next: ReqVersion
@@ -726,6 +741,8 @@ export interface Requirement {
   comparison: ReqComparison | null
   /** 按现在的对照结果够得上的状态 */
   reachable_status: string
+  /** 换引擎弄得对不上的：是哪两次分析、引擎从什么换成什么；不是、旧版后端为 null */
+  engine_switch: ReqEngineSwitch | null
 }
 
 /** 一条变更记录的信息：标为已看时存下的那次流程变化 */
@@ -1280,6 +1297,11 @@ function parseReqNow(v: unknown): ReqNow | null {
   return { title: str(v.title), line_sid: typeof v.line_sid === 'string' && v.line_sid ? v.line_sid : null }
 }
 
+function parseReqEngineSwitch(v: unknown): ReqEngineSwitch | null {
+  if (!isObject(v) || typeof v.before !== 'number' || typeof v.text !== 'string' || !v.text) return null
+  return { before: v.before, after: numOrNull(v.after), from: str(v.from), to: str(v.to), text: v.text }
+}
+
 function parseReqLater(v: unknown): ReqLater | null {
   if (!isObject(v)) return null
   const next = parseReqVersion(v.next)
@@ -1334,6 +1356,7 @@ function parseRequirement(v: unknown): Requirement {
     design_line: typeof r.design_line === 'string' && r.design_line ? r.design_line : null,
     comparison,
     reachable_status: str(r.reachable_status, status),
+    engine_switch: parseReqEngineSwitch(r.engine_switch),
   }
 }
 

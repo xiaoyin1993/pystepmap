@@ -326,6 +326,8 @@ def _cmd_requirements(args: argparse.Namespace) -> int:
         print(f"{root} 里没有需求（{rq.DIR}/*.md，或 OpenSpec 文件里的 ```flow 代码块）")
         return 0
     graph, _ = analyze_with_notes(root, _config(args))
+    cmps = {id(r): rq.compare(r, graph) for r in found if not r.errors and r.later is None}
+    engine = _engine_notes(root, [r for r in found if id(r) in cmps and not cmps[id(r)].matches])
     worst = 0
     for r in found:
         print(f"{r.id or '（没有编号）'}  {r.title}  [{r.status or '？'}]  {r.file}")
@@ -338,14 +340,35 @@ def _cmd_requirements(args: argparse.Namespace) -> int:
             print(f"  {rq.later_text(r)}")
             notes: list[str] = []
         else:
-            cmp = rq.compare(r, graph)
-            notes = cmp.notes
+            cmp = cmps[id(r)]
+            notes = [*([engine[id(r)]] if id(r) in engine else []), *cmp.notes]
             if not cmp.matches and not r.archived:
                 worst = max(worst, 1)
             _print_comparison(r, cmp)
         if extra := [*notes, *rq.side_notes(r)]:
             print("\n".join(f"  注意：{n}" for n in extra))
     return worst
+
+
+def _engine_notes(root: Path, mismatched: list[Requirement]) -> dict[int, str]:
+    """mismatched（现在对不上的）里换引擎弄得对不上的：id(需求) → 说明。命令行自己不记历史：要本机装了平台后端、平台上
+    有这个项目、它的分析里换过引擎才看得出（requirements_view.platform_switch）；看不出、出错时 {}——只是附注，不影响对照。"""
+    if not mismatched:
+        return {}
+    try:  # 平台后端是另一个包：没装就不看
+        from pystepmap_server.requirements_view import platform_switch
+    except ModuleNotFoundError:
+        return {}
+    from pystepmap.engineid import ENGINE_VERSION
+
+    try:
+        found = platform_switch(root, ENGINE_VERSION)
+        if found is None:
+            return {}
+        sw, breaks = found
+        return dict.fromkeys(breaks.which(sw, mismatched, None), sw.text())
+    except Exception:  # noqa: BLE001 —— 平台的数据有任何问题：照常对照，只是没有这句附注
+        return {}
 
 
 def _print_comparison(r: Requirement, cmp: Comparison) -> None:

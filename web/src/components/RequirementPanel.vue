@@ -132,6 +132,7 @@ watch(
         </div>
         <h2 class="d-title">{{ r.title || r.file }}</h2>
         <p v-if="verdict" class="rq-verdict" :class="`rq-v-${verdict.tone}`" role="status">{{ verdict.text }}</p>
+        <p v-if="r.engine_switch" class="rq-engine">{{ r.engine_switch.text }}</p>
         <p v-if="laterLinks.length" class="rq-later">
           <template v-for="(l, i) in laterLinks" :key="i">
             <button v-if="l.target" class="d-link" @click="selectRequirement(reqKeyOf(l.target))">{{ l.text }}</button>

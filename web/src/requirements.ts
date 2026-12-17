@@ -116,7 +116,10 @@ export function listMark(r: Requirement): ReqListMark | null {
   const noLine = noLineOf(c)
   if (noLine && r.archived) return { text: '代码里没有了', tone: 'warn', tip: ARCHIVED_GONE }
   if (noLine) return { text: '找不到功能线', tone: 'warn', tip: noLine.text }
-  if (c.differences.length) return { text: `${c.differences.length} 处不一致`, tone: 'warn', tip: `设计的流程和实现有 ${c.differences.length} 处不一致` }
+  if (c.differences.length) {
+    const tip = `设计的流程和实现有 ${c.differences.length} 处不一致`
+    return { text: `${c.differences.length} 处不一致`, tone: 'warn', tip: r.engine_switch ? `${tip}\n${r.engine_switch.text}` : tip }
+  }
   return null
 }
 

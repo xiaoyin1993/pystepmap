@@ -1116,6 +1116,14 @@ code {
   border-color: var(--muted);
   background: color-mix(in srgb, var(--muted) 9%, transparent);
 }
+/* 结论下面：换引擎弄得对不上的说明（可能是引擎引起的，不一定是代码改了） */
+.rq-engine {
+  margin: 6px 0 10px;
+  padding-left: 13px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+}
 /* 结论下面：跳到后来那一版、最新一版 */
 .rq-later {
   display: flex;

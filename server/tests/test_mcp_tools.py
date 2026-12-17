@@ -1292,6 +1292,64 @@ def test_reanalyze_does_not_blame_the_code_when_the_engine_changed_too(example, 
     assert "不是有意的就把代码改回去" not in out
 
 
+def test_get_and_list_requirements_say_when_a_requirement_stopped_matching_with_the_engine_change(example, monkeypatch):
+    """换引擎之前的最后一次分析对得上、换之后的第一次就对不上：之后再看这条需求（新的会话里也是），get_requirement 和
+    list_requirements 都说可能是引擎引起的，不一定是代码改了。"""
+    t, root, _pid = example
+    code = root / "transfer_workflow.py"
+    code.write_text(code.read_text(encoding="utf-8").replace('@node(title="冻结资金")', '@node(title="冻结转出方资金")'),
+                    encoding="utf-8")
+    monkeypatch.setattr(worker, "ENGINE_VERSION", "9.9.9+new")
+    t.analyze_project()
+    one = t.get_requirement(requirement="R001")
+    assert "处不一致" in one and "注意：引擎换过（" in one and " → 9.9.9+new）：换之前的最后一次分析（#" in one
+    assert "不一定是代码改了" in one
+    listed = t.list_requirements()
+    assert "换引擎之后才对不上，可能不是代码改了" in listed
+
+
+def test_get_requirement_does_not_blame_the_engine_for_what_broke_after_the_switch(example, monkeypatch):
+    t, root, _pid = example
+    monkeypatch.setattr(worker, "ENGINE_VERSION", "9.9.9+new")
+    t.analyze_project()
+    code = root / "transfer_workflow.py"
+    code.write_text(code.read_text(encoding="utf-8").replace('@node(title="冻结资金")', '@node(title="冻结转出方资金")'),
+                    encoding="utf-8")
+    t.analyze_project()
+    one = t.get_requirement(requirement="R001")
+    assert "处不一致" in one and "引擎换过" not in one
+    assert "换引擎之后才对不上" not in t.list_requirements()
+
+
+def test_cli_requirements_uses_the_platform_analyses_to_spot_an_engine_change(tmp_path, store, monkeypatch, capsys):
+    """pystepmap requirements 自己不记历史：本机平台上有这个项目时，拿它的分析看——平台上最近一次（旧引擎）对得上、
+    用现在的引擎现分析就对不上的，说可能是引擎引起的；平台用现在的引擎分析过、那时还对得上的，不说。退出码照旧。"""
+    from pystepmap.cli import main
+    from pystepmap.engineid import ENGINE_VERSION
+
+    root = tmp_path / "work" / "transfer"
+    shutil.copytree(TRANSFER, root, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+    monkeypatch.setenv("PYSTEPMAP_HOME", str(store.path.parent))
+    monkeypatch.setattr(worker, "ENGINE_VERSION", "0.0.1+old")
+    t = Tools(store, cwd=root)
+    t.analyze_project(path=str(root))
+    [old] = store.list_analyses(store.list_projects()[0]["id"])
+    code = root / "transfer_workflow.py"
+    src = code.read_text(encoding="utf-8")
+    code.write_text(src.replace('@node(title="冻结资金")', '@node(title="冻结转出方资金")'), encoding="utf-8")
+    assert main(["requirements", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "和实现有 " in out and f"  注意：引擎换过（0.0.1+old → {ENGINE_VERSION}）：" in out
+    assert f"平台上最近一次分析（#{old['id']}）时还对得上，用现在的引擎分析就对不上了" in out
+    code.write_text(src, encoding="utf-8")
+    monkeypatch.setattr(worker, "ENGINE_VERSION", ENGINE_VERSION)
+    t.analyze_project()  # 平台用现在的引擎分析过，那时还对得上：之后改代码弄得对不上的不怪引擎
+    code.write_text(src.replace('@node(title="冻结资金")', '@node(title="冻结转出方资金")'), encoding="utf-8")
+    assert main(["requirements", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "和实现有 " in out and "引擎换过" not in out
+
+
 def test_reanalyze_does_not_ask_to_redraw_a_line_that_another_requirement_already_matches(example):
     """照新的设计改了代码：同一条功能线的旧设计对不上了，但新的那一条对得上——这条线有一版对得上的设计，不用提醒重画。
     功能线几处不一样时写第一处和另有几处。"""

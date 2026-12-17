@@ -16,7 +16,7 @@
     file_lines_json  query.file_lines(图)：相对路径 → 涉及这个文件的功能线 sid
     diff_json        diff_to_json(diff_graphs(基准, 这次))；没有基准或差异为空时 NULL
   保存时定基准、算差异的规则在 flows.compare_with_previous（对比基准只在标为已看时移动）；清理旧分析时另外留下
-  最新一次的基准那次。
+  最新一次的基准那次、最近一次全量运行用的那次和最近一次换引擎的前后各一次（见 prune_analyses）。
 - reviews（结构版本 5）：变更记录。每次"标为已看"时，把那次的流程差异（diff_json，diff_to_json 的结果原样）连同
   标的时间、是哪次分析相对哪次（head / base 的 id 和时间）、概要（summary_json，见 review_summary）存一条；每个项目
   留最近 KEEP_REVIEWS 条。删项目时一起删。结构版本 6 加 graph_size、graph_gz：head 那次分析的图（压缩好的原样，
@@ -858,16 +858,23 @@ class Store:
         return None if row is None or row["graph_gz"] is None else bytes(row["graph_gz"])
 
     def prune_analyses(self, project_id: str, keep: int) -> int:
-        """只留项目最近的 keep 次分析，另外留下最新一次的 base_id 指向的那次（重新算差异要用它的图），以及最近一次
-        跑完的全量运行用的那次（没走到的结局要用它的图分出哪些函数、结局是运行之后才有的）。返回删掉了几次。"""
+        """只留项目最近的 keep 次分析，另外留下最新一次的 base_id 指向的那次（重新算差异要用它的图），最近一次跑完的
+        全量运行用的那次（没走到的结局要用它的图分出哪些函数、结局是运行之后才有的），以及最近一次换引擎的前后各一次：
+        引擎不是最新一次那个的最后一次和它之后的第一次（需求页要用它们的图看出哪些需求是换引擎弄得对不上的，
+        requirements_view.engine_switch）。返回删掉了几次。"""
+        before = ("(SELECT max(id) FROM analyses WHERE project_id = ? AND engine_version IS NOT "
+                  "(SELECT engine_version FROM analyses WHERE project_id = ? ORDER BY id DESC LIMIT 1))")
         with self._write() as con:
             cur = con.execute(
                 "DELETE FROM analyses WHERE project_id = ? AND id NOT IN "
                 "(SELECT id FROM analyses WHERE project_id = ? ORDER BY id DESC LIMIT ?) "
                 "AND id IS NOT (SELECT base_id FROM analyses WHERE project_id = ? ORDER BY id DESC LIMIT 1) "
                 "AND id IS NOT (SELECT analysis_id FROM runs WHERE project_id = ? AND scope_json IS NULL "
-                "AND paths_size IS NOT NULL ORDER BY id DESC LIMIT 1)",
-                (project_id, project_id, keep, project_id, project_id))
+                "AND paths_size IS NOT NULL ORDER BY id DESC LIMIT 1) "
+                f"AND id IS NOT {before} "
+                f"AND id IS NOT (SELECT min(id) FROM analyses WHERE project_id = ? AND id > {before})",
+                (project_id, project_id, keep, project_id, project_id, project_id, project_id, project_id, project_id,
+                 project_id))
             return cur.rowcount
 
     def graph_gz(self, analysis_id: int) -> bytes | None:

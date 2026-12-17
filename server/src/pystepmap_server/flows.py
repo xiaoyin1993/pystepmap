@@ -366,9 +366,10 @@ def save_analysis(store: Store, project_id: str, result: dict, config: dict, com
             acknowledged=compared.get("acknowledged", False)))
 
 
-@step(title="清理旧分析，只留最近 5 次、对比基准和最近一次全量运行用的那次")  # 标题要写成字面量，图上才认得出；改 KEEP_ANALYSES 时一起改
+@step(title="清理旧分析，只留最近 5 次、对比基准、最近一次全量运行用的那次和换引擎前后各一次")  # 标题要写成字面量，图上才认得出；改 KEEP_ANALYSES 时一起改
 def prune_old_analyses(store: Store, project_id: str, mark: dict | None = None) -> int:
-    """最新一次的对比基准那次、最近一次跑完的全量运行用的那次也留着（重新算差异、分出运行之后才有的结局要用它们的图）。清理失败不影响这次分析的结果：记下来，下次再清。"""
+    """最新一次的对比基准那次、最近一次跑完的全量运行用的那次、最近一次换引擎的前后各一次也留着（重新算差异、分出运行
+    之后才有的结局、看出哪些需求是换引擎弄得对不上的要用它们的图）。清理失败不影响这次分析的结果：记下来，下次再清。"""
     with clear_mark_if_aborted(mark):
         try:
             return store.prune_analyses(project_id, keep=KEEP_ANALYSES)

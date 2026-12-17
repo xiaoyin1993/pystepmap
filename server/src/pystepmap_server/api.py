@@ -191,7 +191,12 @@ from .flows import (
 from .followup import followups_for
 from .locks import holder
 from .merged import MergedView, merged_view, run_kind
-from .requirements_view import requirements_view
+from .requirements_view import (
+    SwitchBreaks,
+    engine_switch,
+    requirements_view,
+    stored_graph,
+)
 from .shared import (
     NO_FACTS,
     FactsCache,
@@ -466,6 +471,7 @@ def create_api(store: Store) -> FastAPI:
     facts_cache = FactsCache(store, size=4)
     overlay = _Overlay(store)
     design_base = _Graphs(store)
+    switch_breaks = SwitchBreaks(stored_graph(store))  # 需求页：哪些需求是换引擎弄得对不上的（结果按需求的内容记下）
     on_line = _OnLine(store)
     _install_error_handlers(api)
 
@@ -937,6 +943,8 @@ def create_api(store: Store) -> FastAPI:
         if graph is None:
             raise ApiError(404, "分析结果刚被清理掉了，请再取一次")
         view = merged_for(project, latest, graph)  # 结局的测试覆盖按合起来看
-        return requirements_view(Path(project["root"]), graph, view, None if view is None else view.basis_text())
+        sw = engine_switch(store.list_analyses(project_id), latest["engine_version"])
+        return requirements_view(Path(project["root"]), graph, view, None if view is None else view.basis_text(),
+                                 None if sw is None else (sw, switch_breaks), latest["id"])
 
     return api
