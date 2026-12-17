@@ -59,6 +59,7 @@ class ClassInfo:
     methods: dict[str, str] = field(default_factory=dict)  # 方法名 -> key
     aliases: dict[str, str] = field(default_factory=dict)  # 类体里 m2 = m1 的别名 -> m1 的 key
     other_bindings: set[str] = field(default_factory=set)  # 类体里除了顶层 def 之外还有别的绑定（赋值、if 里的 def 等）的名字
+    node: ast.ClassDef | None = None  # 类的定义：实例属性的类型从类体和方法里对它的绑定看（见 Resolver._attr_bindings）
 
 
 @dataclass
@@ -370,7 +371,7 @@ def _collect_defs(mod: ModuleInfo, index: ProjectIndex) -> None:
     def add_class(node: ast.ClassDef, prefix: str, parent: str | None, top: bool) -> None:
         qual = prefix + node.name
         info = ClassInfo(name=node.name, file=mod.rel, line=node.lineno,
-                         bases=[ast.unparse(b) for b in node.bases], decorators=list(node.decorator_list))
+                         bases=[ast.unparse(b) for b in node.bases], decorators=list(node.decorator_list), node=node)
         index.classes.append(info)
         if top:
             mod.classes[node.name] = info

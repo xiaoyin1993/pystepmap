@@ -878,12 +878,12 @@ def test_project_status_lists_unresolved_calls_on_lines_first(tmp_path, store):
 
 
 def test_analyze_summary_separates_blind_spots_from_third_party_calls(tmp_path, store):
-    """analyze_project 的摘要里，目标不明的调用后面跟着可能落在项目代码上的那部分。"""
+    """analyze_project 的摘要里，目标不明的调用先说可能落在项目代码上的那部分，总数写在括号里。"""
     root = write(tmp_path / "sum", {"app/__init__.py": "",
                                     "app/a.py": "def f(session, c):\n    session.commit()\n    c.render()\n"
                                                 "class C:\n    def render(self): ...\nclass D:\n    def render(self): ...\n"})
     t = Tools(store, cwd=root)
-    assert "目标不明的调用 2 处（可能落在项目代码上的 1 处）" in t.analyze_project(path=str(root))
+    assert "目标不明的调用里可能落在项目代码上的 1 处（共 2 处）" in t.analyze_project(path=str(root))
 
 
 def test_analyze_summary_of_an_older_analysis_only_has_the_total():
@@ -893,7 +893,8 @@ def test_analyze_summary_of_an_older_analysis_only_has_the_total():
 
 
 def test_project_status_folds_calls_that_cannot_be_project_code(tmp_path, store):
-    """第三方 / 标准库的调用和日志不逐条列出（它们不可能落在项目代码上）：各折一行，只列可能是项目内的。"""
+    """第一行先说可能落在项目代码上的有几处（值得看的是这个数），总数写在括号里。第三方 / 标准库的调用和日志不逐条
+    列出（它们不可能落在项目代码上）：各折一行，只列可能是项目内的。"""
     root = write(tmp_path / "noisy", {
         "app/__init__.py": "",
         "app/model.py": "class C:\n    def render(self): ...\nclass D:\n    def render(self): ...\n"
@@ -904,7 +905,8 @@ def test_project_status_folds_calls_that_cannot_be_project_code(tmp_path, store)
     t = Tools(store, cwd=root)
     t.analyze_project(path=str(root))
     out = t.project_status()
-    assert "目标不明的调用：4 处" in out
+    assert "目标不明的调用：可能落在项目代码上的 1 处（共 4 处，其余几乎不可能落在项目代码上）" in out
+    assert "  其余 3 处不逐条列：" in out
     assert "app/zzz.py:11 client.render（在功能线上）" in out  # 可能落在项目代码上：列出来
     # 第三方、太常见的名字、日志：只计数，不占屏
     assert "session.commit" not in out and "logger.info" not in out and "d.get" not in out
@@ -1263,6 +1265,7 @@ def test_reanalyze_names_the_requirements_whose_design_stopped_matching(example)
     assert "相对上一次：流程没有变化（改的是格式、注释、节点的标题或流程以外的代码）" in out  # 只改标题不算流程变化：照样提醒
     assert "- R001「账户转账」（功能线 账户转账）：标题不一样：设计里的步骤「冻结资金」，实现里同一个位置上是「冻结转出方资金」" in out
     assert "重画" in out and "save_requirement" in out and "get_requirement" in out
+    assert "不是有意的就把代码改回去" in out and "引擎也变了" not in out
     assert "对不上了" not in t.analyze_project()  # 流程没有再变
     code.write_text(renamed.replace('@node(title="执行转账")', '@node(title="执行划转")'), encoding="utf-8")
     again = t.analyze_project()
@@ -1272,6 +1275,21 @@ def test_reanalyze_names_the_requirements_whose_design_stopped_matching(example)
     code.write_text(renamed, encoding="utf-8")
     brief = t.analyze_project(detail="summary")
     assert "这次分析之后，1 条需求的设计和代码对不上了" in brief and "- R001「账户转账」" in brief
+
+
+def test_reanalyze_does_not_blame_the_code_when_the_engine_changed_too(example, monkeypatch):
+    """两次分析之间引擎也变了（升级了 pystepmap）：设计对不上可能是引擎认出的调用、节点的标题变了引起的。提醒里说清楚，
+    不叫人把没动过的代码改回去。"""
+    t, root, _pid = example
+    code = root / "transfer_workflow.py"
+    src = code.read_text(encoding="utf-8")
+    code.write_text(src.replace('@node(title="冻结资金")', '@node(title="冻结转出方资金")'), encoding="utf-8")
+    monkeypatch.setattr(worker, "ENGINE_VERSION", "9.9.9+new")
+    out = t.analyze_project()
+    assert "这次分析之后，1 条需求的设计和代码对不上了（上一次分析时还对得上）：" in out and "- R001「账户转账」" in out
+    assert "⚠ 两次分析之间引擎也变了（" in out and " → 9.9.9+new）：对不上可能是引擎认出的调用、节点的标题变了引起的" in out
+    assert "这次没改过的代码上的，按现在的图重画设计" in out and "save_requirement" in out and "get_requirement" in out
+    assert "不是有意的就把代码改回去" not in out
 
 
 def test_reanalyze_does_not_ask_to_redraw_a_line_that_another_requirement_already_matches(example):

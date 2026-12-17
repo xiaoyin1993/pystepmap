@@ -61,10 +61,15 @@ _LITERALS = (ast.Constant, ast.JoinedStr, ast.List, ast.Dict, ast.Set, ast.Tuple
              ast.ListComp, ast.DictComp, ast.SetComp)
 _PROTOCOLS = frozenset({"typing.Protocol", "typing_extensions.Protocol"})
 _THREAD_WRAPPERS = frozenset({"asyncio.to_thread"})  # 把函数交给别的线程执行：第一个参数是被执行的函数
+_PROPERTIES = frozenset({"property", "cached_property"})  # 标了它们的方法：取属性得到的是方法返回的东西
+_NOT_INSTANCE = frozenset({"staticmethod", "classmethod"})  # 标了它们的方法：首参不是实例
 
 # 符号：("func", key) / ("class", ClassInfo) / ("inst", ClassInfo) / ("module", 点分名) / ("external",)
 # / ("cls", ClassInfo)：classmethod 的首参，是这个类或它的某个子类本身（取属性同类和实例，调用见 _cls_call）
 Sym = tuple | None
+
+# 类上对一个实例属性的一次绑定：（标注, 右边, 所在的方法）。类体里的绑定没有方法；看不出类型的绑定标注和右边都是 None
+_AttrBinding = tuple[ast.expr | None, ast.expr | None, FunctionInfo | None]
 
 
 @dataclass
@@ -176,6 +181,10 @@ class Resolver:
         self._module_functions: set[str] = set()  # 模块级函数的 key，随 _names() 一起建
         self._aliases: dict[tuple[str, str], Sym] = {}  # (模块相对路径, 别名) -> 指向的函数
         self._subclasses: dict[int, list[ClassInfo]] | None = None  # id(类) -> 直接的项目内子类
+        self._attrs: dict[tuple[int, str], Sym] = {}  # (id(类), 属性名) -> 实例属性的类型
+        self._attr_sites: dict[int, dict[str, list[_AttrBinding]]] = {}  # id(类) -> 属性名 -> 对它的全部绑定
+        self._shallow: dict[str, dict[str, Sym]] = {}  # 函数 key -> 只看标注的局部名（见 _scan）
+        self._by_node: dict[int, FunctionInfo] | None = None  # id(def 节点) -> 函数
 
     # ---------- 对外入口 ----------
 
@@ -191,7 +200,7 @@ class Resolver:
         kind = base[0] if base else None
         if kind in ("inst", "class", "cls"):
             key = self._find_method(base[1], func.attr, set())
-            return Resolved(key, "exact", display) if key else Resolved(None, "unresolved", display)
+            return Resolved(key, "exact", display) if key else self._guess_typed(base, func.attr, display, ctx)
         if kind == "module":
             return self._from_symbol(self._lookup(f"{base[1]}.{func.attr}"), display)
         if kind == "external" or isinstance(func.value, _LITERALS):
@@ -373,6 +382,16 @@ class Resolver:
             return Resolved(here[0], "guessed", display)
         return Resolved(None, "unresolved", display)
 
+    def _guess_typed(self, base: Sym, name: str, display: str, ctx: FunctionInfo) -> Resolved:
+        """接收者有类型，但这个类和它的项目内基类上没有 name。声明的是协议时，协议只说了形状、实际是哪个类说不准：同没有
+        类型的接收者，按名字推测（见 _guess）。声明的是别的类时，要调得通，实际的对象只能是定义了 name 的子类：按名字
+        推测到的是它的项目内子类上的方法才算，落在不相干的类上的不算。类本身上的调用（Cls.name()）不推测。"""
+        guess = self._guess(name, display, ctx) if base[0] != "class" else Resolved(None, "unresolved", display)
+        if guess.target is None or self._is_protocol(base[1]):
+            return guess
+        below = {self._find_method(c, name, set()) for c in self._descendants(base[1])}
+        return guess if guess.target in below else Resolved(None, "unresolved", display)
+
     def _enclosing(self, ctx: FunctionInfo) -> set[str]:
         """ctx 自己和各级外层函数的 key。"""
         keys: set[str] = set()
@@ -523,10 +542,17 @@ class Resolver:
                 return self._lookup(f"{base[1]}.{e.attr}")
             if base and base[0] == "external":
                 return base
+            if base and base[0] in ("inst", "class", "cls"):
+                return self._member(base, e.attr)
             return None
-        if isinstance(e, ast.Call):
-            f = self._sym(e.func, mod, local)
-            return ("inst", f[1]) if f and f[0] == "class" else None
+        awaited = isinstance(e, ast.Await)
+        call = e.value if awaited else e
+        if isinstance(call, ast.Call):
+            f = self._sym(call.func, mod, local)
+            if f and f[0] == "class":
+                return None if awaited else ("inst", f[1])
+            if f and f[0] == "func":
+                return self._returned(f[1], awaited)
         return None
 
     def _name_sym(self, name: str, mod: ModuleInfo, local: dict[str, Sym]) -> Sym:
@@ -549,6 +575,153 @@ class Resolver:
             return ("external",)
         return None
 
+    # ---------- 有类型的实例上的名字、调用的返回值 ----------
+
+    def _member(self, base: Sym, name: str) -> Sym:
+        """有类型的实例 / 类上的 name：方法是 ("func", key)；实例上标了 property、cached_property 的方法是它返回的
+        东西（见 _returned），别的名字是实例属性（见 _attr_sym）。"""
+        key = self._find_method(base[1], name, set())
+        if not key:
+            return self._attr_sym(base[1], name) if base[0] == "inst" else None
+        decorators = self.index.functions[key].decorators
+        if not any(isinstance(d, ast.Name | ast.Attribute) and _short(d) in _PROPERTIES for d in decorators):
+            return ("func", key)
+        return self._returned(key, False) if base[0] == "inst" else None
+
+    def _returned(self, key: str, awaited: bool) -> Sym:
+        """调用项目内的函数得到的东西：返回值的标注写的是项目内的类（T、"T"、T | None、Optional[T]）时是它的实例，标注在
+        函数自己的模块里看。async 函数要 await 了才是；没标注的、标注是别的东西的说不准。"""
+        fn = self.index.functions[key]
+        if fn.is_async != awaited or fn.node.returns is None:
+            return None
+        return self._inst_of_annotation(fn.node.returns, self.index.modules[fn.file])
+
+    def _attr_sym(self, cls: ClassInfo, attr: str) -> Sym:
+        """实例属性 cls().attr 的类型：这个类、它的各级项目内基类和子类里对它的全部绑定（见 _attr_bindings）给出同一个
+        类型才算——项目内的类的实例，或项目外的对象；有一处说不准、有两处不一样就没有类型。= None 不算绑定（等于
+        T | None）。子类也看：方法里的 self 可能是子类的实例。"""
+        k = (id(cls), attr)
+        if k not in self._attrs:
+            self._attrs[k] = None  # 先占位：属性的类型互相依赖成环时查到这里为止
+            self._attrs[k] = self._attr_type(cls, attr)
+        return self._attrs[k]
+
+    def _attr_type(self, cls: ClassInfo, attr: str) -> Sym:
+        found: Sym = None
+        for c in [cls, *self._ancestors(cls), *self._descendants(cls)]:
+            mod = self.index.modules[c.file]
+            for annotation, value, fn in self._attr_bindings(c).get(attr, ()):
+                if annotation is not None:
+                    sym = self._inst_of_annotation(annotation, mod)
+                elif isinstance(value, ast.Constant) and value.value is None:
+                    continue
+                elif value is None or (fn is not None and fn.parent):
+                    return None  # 看不出类型的绑定；定义在函数里的类：右边的名字可能是外层函数的局部名，不看
+                else:
+                    # 方法里的局部名只看标注（参数、带注解的赋值）：右边要是从别的局部名算出来的，就说不准
+                    local = self._shallow_locals(fn) if fn is not None else {}
+                    if isinstance(value, ast.Name | ast.Attribute):
+                        sym = self._sym(value, mod, local)
+                        sym = sym if sym and sym[0] == "inst" else None
+                    else:
+                        sym = self._inst_of_value(value, mod, local)
+                if sym is None or (found is not None and sym != found):
+                    return None
+                found = sym
+        return found
+
+    def _attr_bindings(self, cls: ClassInfo) -> dict[str, list[_AttrBinding]]:
+        """类上每个实例属性的全部绑定：类体里的 x: T、x = 值，方法里的 self.x: T、self.x = 值（self 是方法的首参；
+        staticmethod、classmethod 的首参不是实例）。看不出类型的绑定——拆包赋值、+=、for / with 的目标、写在方法的
+        内部函数里的——标注和右边都是 None。"""
+        sites = self._attr_sites.get(id(cls))
+        if sites is not None:
+            return sites
+        sites = self._attr_sites[id(cls)] = {}
+        if self._by_node is None:
+            self._by_node = {id(f.node): f for f in self.index.functions.values()}
+
+        def add(name: str, annotation: ast.expr | None = None, value: ast.expr | None = None,
+                fn: FunctionInfo | None = None) -> None:
+            sites.setdefault(name, []).append((annotation, value, fn))
+
+        def method(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+            a = node.args
+            positional = [*a.posonlyargs, *a.args]
+            fn = self._by_node.get(id(node))
+            if not positional or {d.id for d in node.decorator_list if isinstance(d, ast.Name)} & _NOT_INSTANCE:
+                return
+            me = positional[0].arg
+            handled: set[int] = set()
+
+            def mine(t: ast.AST) -> bool:
+                return isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == me
+
+            def visit(n: ast.AST, inner: bool) -> None:
+                if isinstance(n, ast.ClassDef):
+                    return
+                if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+                    b = n.args
+                    if me in {x.arg for x in [*b.posonlyargs, *b.args, *b.kwonlyargs, b.vararg, b.kwarg] if x}:
+                        return  # 内部函数自己有同名的参数：那不是这个实例
+                    inner = True
+                if not inner and isinstance(n, ast.Assign):
+                    for t in n.targets:
+                        if mine(t):
+                            handled.add(id(t))
+                            add(t.attr, value=n.value, fn=fn)
+                elif not inner and isinstance(n, ast.AnnAssign) and mine(n.target):
+                    handled.add(id(n.target))
+                    add(n.target.attr, annotation=n.annotation, fn=fn)
+                elif mine(n) and isinstance(n.ctx, ast.Store) and id(n) not in handled:
+                    add(n.attr)
+                for c in ast.iter_child_nodes(n):
+                    visit(c, inner)
+
+            for st in node.body:
+                visit(st, fn is None)
+
+        def body(stmts: list[ast.stmt]) -> None:
+            for st in stmts:
+                if isinstance(st, ast.FunctionDef | ast.AsyncFunctionDef):
+                    method(st)
+                elif isinstance(st, ast.AnnAssign) and isinstance(st.target, ast.Name):
+                    add(st.target.id, annotation=st.annotation)
+                elif isinstance(st, ast.Assign):
+                    for t in st.targets:
+                        if isinstance(t, ast.Name):
+                            add(t.id, value=st.value)
+                        else:
+                            for n in ast.walk(t):
+                                if isinstance(n, ast.Name):
+                                    add(n.id)
+                elif not isinstance(st, ast.ClassDef):
+                    for child in ast.iter_child_nodes(st):  # if / try / with / for 等复合语句里的
+                        if isinstance(child, ast.stmt):
+                            body([child])
+                        elif isinstance(child, ast.excepthandler | ast.match_case):
+                            body(child.body)
+
+        if cls.node is not None:
+            body(cls.node.body)
+        return sites
+
+    def _ancestors(self, cls: ClassInfo) -> list[ClassInfo]:
+        """cls 的各级项目内基类。"""
+        out: list[ClassInfo] = []
+        seen = {id(cls)}
+        stack = [cls]
+        while stack:
+            c = stack.pop()
+            mod = self.index.modules[c.file]
+            for base in c.bases:
+                b = self._base_class(base, mod)
+                if b is not None and id(b) not in seen:
+                    seen.add(id(b))
+                    out.append(b)
+                    stack.append(b)
+        return out
+
     # ---------- 局部变量类型 ----------
 
     def _locals(self, ctx: FunctionInfo) -> dict[str, Sym]:
@@ -564,15 +737,26 @@ class Resolver:
             cur = self.index.functions.get(cur.parent) if cur.parent else None
         out: dict[str, Sym] = {}
         for fn in reversed(chain):  # 外层先，内层覆盖
-            out.update(self._scan(fn))
+            out.update(self._scan(fn, out))
         self._locals_cache[ctx.key] = out
         return out
 
-    def _scan(self, fn: FunctionInfo) -> dict[str, Sym]:
+    def _shallow_locals(self, fn: FunctionInfo) -> dict[str, Sym]:
+        """fn 里的局部名，只看标注（见 _scan）。"""
+        if fn.key not in self._shallow:
+            self._shallow[fn.key] = self._scan(fn, None)
+        return self._shallow[fn.key]
+
+    def _scan(self, fn: FunctionInfo, outer: dict[str, Sym] | None) -> dict[str, Sym]:
+        """fn 里绑定的名字。有类型的：带标注的参数和赋值、方法的首参、函数体里的 import、内部函数，以及右边算得出类型
+        的赋值（见 _inst_of_value）。右边用到的局部名按它最终的类型算，不看写在前面还是后面——来源又被绑定成别的东西
+        时，从它算出来的名字也没有类型；outer 是各级外层函数的局部名，算右边时看得到。outer 为 None 时不算右边（赋值的
+        名字一律没有类型）：给实例属性定类型用，见 _attr_type。"""
         mod = self.index.modules[fn.file]
         node = fn.node
         out: dict[str, Sym] = {}
         bound: set[str] = set()
+        pending: dict[str, list[tuple[ast.expr, bool]]] = {}  # 名字 -> 右边（, 只认项目外的对象）：等局部名都定下来再算
 
         def bind(name: str, sym: Sym) -> None:
             """名字的所有绑定必须一致才有类型；任何分歧或无类型的重绑定都让它永久无类型。"""
@@ -581,6 +765,12 @@ class Resolver:
                 out[name] = sym
             elif sym is None or out[name] is None or out[name] != sym:
                 out[name] = None
+
+        def assign(name: str, value: ast.expr, outside_only: bool = False) -> None:
+            if outer is None:
+                bind(name, None)
+            else:
+                pending.setdefault(name, []).append((value, outside_only))
 
         a = node.args
         positional = [*a.posonlyargs, *a.args]
@@ -597,18 +787,21 @@ class Resolver:
         handled: set[int] = set()
 
         def visit(n: ast.AST) -> None:
-            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda | ast.ClassDef):
+            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef):
+                key = self._inner_map().get((fn.key, n.name))
+                bind(n.name, ("func", key) if key else None)  # 内部函数：盖过同名的模块级符号
+                return
+            if isinstance(n, ast.Lambda | ast.ClassDef):
                 return
             if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
                 handled.add(id(n.target))
                 sym = self._inst_of_annotation(n.annotation, mod)  # 有注解就只信注解
                 bind(n.target.id, sym)
             elif isinstance(n, ast.Assign):
-                sym = self._inst_of_value(n.value, mod, out)
                 for t in n.targets:
                     if isinstance(t, ast.Name):
                         handled.add(id(t))
-                        bind(t.id, sym)
+                        assign(t.id, n.value)
             elif isinstance(n, ast.Import | ast.ImportFrom):  # 函数体里的 import 绑定局部名，盖过同名的模块级符号
                 for name, target in import_bindings(n, mod):
                     bind(name, self._lookup(target))
@@ -616,8 +809,7 @@ class Resolver:
                 for item in n.items:
                     if isinstance(item.optional_vars, ast.Name):
                         handled.add(id(item.optional_vars))
-                        sym = self._inst_of_value(item.context_expr, mod, out)
-                        bind(item.optional_vars.id, sym if sym == ("external",) else None)
+                        assign(item.optional_vars.id, item.context_expr, True)
             elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and id(n) not in handled:
                 bind(n.id, None)
             for c in ast.iter_child_nodes(n):
@@ -625,18 +817,42 @@ class Resolver:
 
         for st in node.body:
             visit(st)
+        if outer is None:
+            return out
+        # 右边算得出类型的赋值：一轮一轮算，直到没有新定下来的。算出来的类型只依赖已经定下来的名字，定下来就不会再变
+        scope = {**outer, **out}
+        todo = {name: values for name, values in pending.items() if not (name in bound and out[name] is None)}
+        scope.update(dict.fromkeys(pending))
+        progress = True
+        while progress and todo:
+            progress = False
+            for name in list(todo):
+                syms = [self._inst_of_value(v, mod, scope) for v, _ in todo[name]]
+                if any(only and sym != ("external",) for sym, (_, only) in zip(syms, todo[name], strict=True)):
+                    continue
+                if name in bound:
+                    syms.append(out[name])
+                if all(sym is not None and sym == syms[0] for sym in syms):
+                    scope[name] = syms[0]
+                    del todo[name]
+                    progress = True
+        for name in pending:
+            out[name] = scope[name]
         return out
 
     def _inst_of_value(self, value: ast.expr, mod: ModuleInfo, local: dict[str, Sym]) -> Sym:
-        """x = ClassName(...) 才有类型：项目内的类是它的实例；项目外的名字、最后一段大写开头的（smtplib.SMTP、导入的
-        Session：按写法当作类）是项目外的对象，它的方法落在项目外，不按名字推测到项目里同名的方法上。项目外的函数
-        （小写开头）的返回值说不准——copy.copy(项目里的对象)、next(...)——没有类型。"""
-        if isinstance(value, ast.Call):
-            f = self._sym(value.func, mod, local)
-            if f and f[0] == "class":
-                return ("inst", f[1])
-            if f == ("external",) and _short(value.func)[:1].isupper():
-                return f
+        """赋值右边的类型。项目内的类(...) 是它的实例；项目内的函数(...) 按返回值的标注（见 _returned，await 了的 async
+        函数同样）。项目外的名字、最后一段大写开头的（smtplib.SMTP、导入的 Session：按写法当作类）是项目外的对象，它的
+        方法落在项目外，不按名字推测到项目里同名的方法上。项目外的函数（小写开头）的返回值说不准——
+        copy.copy(项目里的对象)、next(...)——没有类型；别的右边也没有。"""
+        if not isinstance(value, ast.Call | ast.Await):
+            return None
+        sym = self._sym(value, mod, local)
+        if sym and sym[0] == "inst":
+            return sym
+        if isinstance(value, ast.Call) and _short(value.func)[:1].isupper() \
+                and self._sym(value.func, mod, local) == ("external",):
+            return ("external",)
         return None
 
     def _inst_of_annotation(self, ann: ast.expr, mod: ModuleInfo) -> Sym:

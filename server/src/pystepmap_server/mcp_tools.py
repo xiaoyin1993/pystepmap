@@ -373,10 +373,12 @@ def _verdict(cmp: rq.Comparison) -> str:
 
 
 def _summary_text(s: dict) -> str:
-    blind = s.get("unresolved_blind")  # 旧的分析没有记这一项：只写总数
+    # 目标不明的调用大半是第三方、标准库和日志：值得看的是可能落在项目代码上的那部分，先写它。旧的分析没有记这一项：只写总数
+    blind, total = s.get("unresolved_blind"), s.get("unresolved_calls", 0)
+    unresolved = (f"目标不明的调用 {total} 处" if blind is None
+                  else f"目标不明的调用里可能落在项目代码上的 {blind} 处（共 {total} 处）")
     text = (f"分析摘要：函数 {s.get('functions', 0)} 个，功能线 {s.get('lines', 0)} 条，公共任务 {s.get('common_tasks', 0)} 个；"
-            f"推测的调用 {s.get('guessed_calls', 0)} 处，目标不明的调用 {s.get('unresolved_calls', 0)} 处"
-            + (f"（可能落在项目代码上的 {blind} 处）" if blind is not None else "") + "；"
+            f"推测的调用 {s.get('guessed_calls', 0)} 处，{unresolved}；"
             f"跳过的文件 {len(s.get('skipped_files') or [])} 个；走不到的节点 {s.get('unreachable', 0)} 个，"
             f"没有出路的节点 {s.get('dead_ends', 0)} 个；用时 {s.get('seconds', 0)} 秒。")
     notes = s.get("entry_notes")
@@ -795,8 +797,9 @@ class Tools:
             out.append("相对上一次：没有上一次分析。")
             return "\n".join(out)
         same = bool(before_sha) and before_sha == extra.get("graph_sha")
+        engines = (before["engine_version"], (self.store.latest_analysis(p["id"]) or before)["engine_version"])
         if not same:  # 写在流程变化前面：变化太多被截断时这几行还在
-            out += self._stopped_matching(p, before["id"], aid)
+            out += self._stopped_matching(p, before["id"], aid, engines)
         delta = None if same else self._delta(before["id"], aid)
         earlier = before_diff is not None  # 上一次分析时就有没看的变化（对比基准只在标为已看时移动，它们还在）
         if not same and delta is None:
@@ -810,8 +813,7 @@ class Tools:
         else:
             brief = {"summary": "all", "full": ""}.get(detail, "added")
             out += ["相对上一次分析的流程变化：",
-                    diff_text(_with_overrides(delta, self.store.get_overrides(p["id"])), brief=brief,
-                              engines=(before["engine_version"], (self.store.latest_analysis(p["id"]) or before)["engine_version"]))]
+                    diff_text(_with_overrides(delta, self.store.get_overrides(p["id"])), brief=brief, engines=engines)]
             hidden = [fc for fc in delta.functions.values() if fc.status != "removed" and (brief == "all" or fc.status == "added")]
             if brief and hidden:
                 out.append(f"（{'每个函数' if brief == 'all' else '新增的函数'}只写了一行：要看节点用 get_flow，要看逐个节点的变化用 "
@@ -826,11 +828,12 @@ class Tools:
                 out.append("另有更早的未看变化，用 diff_flows 看全部（上次标为已看以来、没标过就是第一次分析以来的变化）。")
         return "\n".join(out)
 
-    def _stopped_matching(self, p: dict, old_id: int, new_id: int) -> list[str]:
+    def _stopped_matching(self, p: dict, old_id: int, new_id: int, engines: tuple[str, str]) -> list[str]:
         """这次分析之后设计和代码对不上了的需求（上一次分析时还对得上），一条一行，前面一行说几条、后面一行说怎么办；
         没有时 []。只看每条功能线最新的一版（读得懂、后来没被别的变更改过）。同一条功能线另有一条需求现在对得上时
         不提：照新的设计改了代码，旧的那一版本来就该对不上。只改步骤的标题不算流程变化（节点按 sid 认，标题不参与），
-        流程差异里看不到——所以图只要不是一模一样就看一遍。出错时不拦着分析结果，记日志。"""
+        流程差异里看不到——所以图只要不是一模一样就看一遍。engines 是两次分析的引擎标识：不一样时（升级了 pystepmap）
+        对不上可能是引擎认出的调用、节点的标题变了引起的，不叫人把没动过的代码改回去。出错时不拦着分析结果，记日志。"""
         try:
             root = Path(p["root"])
             found = [r for r in rq.load_requirements(root) if not r.errors and r.later is None]
@@ -852,9 +855,14 @@ class Tools:
                 return []
             how = ("在这次的 OpenSpec 变更的 design.md 里给这些功能线各画一块改完之后的整条流程（```flow 代码块；不要改已归档的文件）"
                    if rq.uses_openspec(root) else "用 save_requirement 带上编号把设计改成改完之后的整条流程")
+            if engines[0] == engines[1]:
+                what = f"是有意改的（标题、走向变了）就重画设计：{how}；不是有意的就把代码改回去。get_requirement 看每一条的详情。"
+            else:
+                what = (f"⚠ 两次分析之间引擎也变了（{engines[0]} → {engines[1]}）：对不上可能是引擎认出的调用、节点的标题变了"
+                        "引起的，不一定是代码改了。get_requirement 看每一条的详情：差异在这次没改过的代码上的，按现在的图重画设计"
+                        f"（{how}）；确实是这次改代码引起、又不是有意的，才把代码改回去。")
             return [f"这次分析之后，{len(rows)} 条需求的设计和代码对不上了（上一次分析时还对得上）：", *rows[:MAX_ITEMS],
-                    *([f"  …还有 {len(rows) - MAX_ITEMS} 条"] if len(rows) > MAX_ITEMS else []),
-                    f"是有意改的（标题、走向变了）就重画设计：{how}；不是有意的就把代码改回去。get_requirement 看每一条的详情。"]
+                    *([f"  …还有 {len(rows) - MAX_ITEMS} 条"] if len(rows) > MAX_ITEMS else []), what]
         except Exception:
             logger.exception("重新分析之后核对需求出错")
             return []
@@ -961,20 +969,19 @@ class Tools:
         return out
 
     def _unresolved(self, v: _View, total: int) -> list[str]:
-        """目标不明的调用：名字在项目里压根没有定义的（第三方、标准库）、太常见的名字（get、append 这类）和日志
-        不逐条列——它们几乎不可能落在项目代码上，列出来只是噪音，各折进一行给个数；可能落在项目代码上的才逐条
-        列出，在功能线上的排在前面，再按文件、行。"""
+        """目标不明的调用：第一行先说可能落在项目代码上的有几处（值得看的是这个数），总数写在括号里。名字在项目里
+        压根没有定义的（第三方、标准库）、太常见的名字（get、append 这类）和日志不逐条列——它们几乎不可能落在项目
+        代码上，列出来只是噪音，各折进一行给个数；可能落在项目代码上的才逐条列出，在功能线上的排在前面，再按文件、行。"""
         g = v.graph
-        out = [f"目标不明的调用：{total} 处"]
         if not total:
-            return out
+            return ["目标不明的调用：0 处"]
         noise = (v.project.get("config") or {}).get("noise_receivers") or NOISE_RECEIVERS
         groups = classify_unresolved(g.functions, noise)
         on_lines = lines_of_functions(g)
         sites = sorted((s.key not in on_lines, s.file, s.line, s.name) for s in groups.blind)
+        out = [f"目标不明的调用：可能落在项目代码上的 {len(sites)} 处（共 {total} 处，其余几乎不可能落在项目代码上）"]
         if sites:
-            out.append(f"  可能落在项目代码上的 {len(sites)} 处（名字在项目里有同名定义，但判断不出接收者的类型；"
-                       "在功能线上的排在前面）：")
+            out.append(f"  这 {len(sites)} 处名字在项目里有同名定义，但判断不出接收者的类型（在功能线上的排在前面）：")
             out += [f"    {f}:{line} {name}" + ("" if off else "（在功能线上）") for off, f, line, name in sites[:MAX_BLIND]]
             if len(sites) > MAX_BLIND:
                 out.append(f"    …还有 {len(sites) - MAX_BLIND} 处")
@@ -988,7 +995,7 @@ class Tools:
             rest.append(f"日志 {len(groups.logs)} 处")
         if rest:
             n = len(groups.outside) + len(groups.common) + len(groups.logs)
-            out.append(f"  其余 {n} 处不逐条列（几乎不可能落在项目代码上）：" + "、".join(rest))
+            out.append(f"  其余 {n} 处不逐条列：" + "、".join(rest))
         return out
 
     def _guessed(self, g: ProjectGraph, total: int) -> list[str]:

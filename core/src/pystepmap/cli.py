@@ -62,8 +62,8 @@ def _config(args: argparse.Namespace):
 
 def _summary(graph: ProjectGraph, notes: AnalysisNotes, config: ProjectConfig | None = None) -> str:
     sc = graph.selfcheck
-    # 目标不明的调用大半是第三方、标准库和日志（名字项目里没有定义过，不可能落在项目代码上）：把真正可能是
-    # 项目内调用的那部分单独写出来，这个数才有意义
+    # 目标不明的调用大半是第三方、标准库和日志（名字项目里没有定义过，不可能落在项目代码上）：先写真正可能是
+    # 项目内调用的那部分，这个数才有意义；总数在括号里
     blind = len(classify_unresolved(graph.functions, (config or ProjectConfig()).noise_receivers).blind)
     rules = ", ".join(notes.rules) if notes.rules else "无"
     excluded = ", ".join(name if n == 1 else f"{name} ×{n}" for name, n in notes.excluded.items()) or "无"
@@ -77,7 +77,7 @@ def _summary(graph: ProjectGraph, notes: AnalysisNotes, config: ProjectConfig | 
         f"公共任务: {len(graph.common_tasks)}",
         f"跳过的文件: {len(sc.skipped_files)}",
         *(f"  {f}: {why}" for f, why in sc.skipped_files),
-        f"目标不明的调用: {sc.unresolved_calls}（可能落在项目代码上的 {blind}）",
+        f"目标不明的调用: 可能落在项目代码上的 {blind}（共 {sc.unresolved_calls}）",
         f"推测的调用: {sc.guessed_calls}",
         f"走不到的节点: {len(sc.unreachable)}",
         f"无出口的节点: {len(sc.dead_ends)}",

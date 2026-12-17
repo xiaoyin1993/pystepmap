@@ -76,11 +76,14 @@ export function summaryRows(s: AnalysisSummary): SummaryRow[] {
     { label: '规模', value: `${s.functions} 个函数 · ${s.lines} 条功能线 · ${s.files} 个文件` },
     {
       label: '调用',
-      // 目标不明的调用大半是第三方库、标准库和日志，不是盲点：括号里才是可能真落在项目代码上的那部分
-      value: `目标不明 ${s.unresolved_calls}${blind === undefined ? '' : `（可能是项目内的 ${blind}）`} · 推测 ${s.guessed_calls}`,
+      // 目标不明的调用大半是第三方库、标准库和日志，不是盲点：先写可能真落在项目代码上的那部分，总数在括号里
+      value:
+        (blind === undefined
+          ? `目标不明 ${s.unresolved_calls}`
+          : `目标不明里可能是项目内的 ${blind}（共 ${s.unresolved_calls}）`) + ` · 推测 ${s.guessed_calls}`,
       hint:
-        '目标不明：没法判断调用的是哪个函数，大半是第三方库、标准库和日志；' +
-        '括号里是名字在项目里有定义、可能真落在项目代码上的那部分。推测：按方法名猜的，不保证对',
+        '目标不明：没法判断调用的是哪个函数。先写的是名字在项目里有定义、可能真落在项目代码上的那部分；' +
+        '括号里是总数，其余大半是第三方库、标准库和日志。推测：按方法名猜的，不保证对',
     },
   )
   if (s.common_tasks > 0) rows.push({ label: '公共任务', value: `${s.common_tasks} 个（被很多功能线派发，单独成线）` })

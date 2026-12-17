@@ -927,3 +927,172 @@ def test_calling_the_result_of_a_call_is_not_named_like_the_inner_call():
     assert name("a.get_factory()()") == "a.get_factory()"
     assert name("handlers[k]()") == "handlers[…]"
     assert name("f()") == "f" and name("a.b.c()") == "b.c"
+
+
+# ---------- 顺着类型标注认接收者：实例属性、调用的返回值 ----------
+
+
+ATTRS = {"app/m.py": """
+    import smtplib
+    from functools import cached_property
+    class Store:
+        def list_projects(self): ...
+    class Cache:
+        def list_projects(self): ...
+    class Mail:
+        def login(self): ...
+    class Tools:
+        declared: Store
+        def __init__(self, store: Store, cache: Cache, raw):
+            self.store = store
+            self.made = Store()
+            self.cache = None
+            self.raw = raw
+            self.two = Store()
+            self.smtp = smtplib.SMTP("h")
+            self.pair, self.rest = store, cache
+            self.typed: Cache = raw
+        def connect(self, cache: Cache):
+            self.cache = cache
+            self.two = Cache()
+        @property
+        def prop(self) -> Store: ...
+        @cached_property
+        def lazy(self) -> "Cache | None": ...
+        def method(self) -> Store: ...
+        def use(self):
+            self.store.list_projects(); self.made.list_projects(); self.cache.list_projects()
+            self.declared.list_projects(); self.typed.list_projects(); self.smtp.login()
+            self.prop.list_projects(); self.lazy.list_projects()
+            self.raw.list_projects(); self.two.list_projects(); self.pair.list_projects()
+            self.unknown.list_projects(); self.method.list_projects()
+    class Base:
+        def __init__(self, store: Store):
+            self.store = store
+            self.cache = Cache()
+        def run(self):
+            self.store.list_projects(); self.cache.list_projects()
+    class Child(Base):
+        def more(self):
+            self.store.list_projects()
+    class Odd(Base):
+        def __init__(self):
+            self.cache = Store()
+"""}
+
+
+def test_an_instance_attribute_has_the_type_every_binding_gives_it(tmp_path):
+    """self.x.m()：x 的类型看类上对它的全部绑定——方法里的 self.x = 带标注的参数 / 项目内的类(...)、self.x: T、类体里的
+    x: T，标了 property / cached_property 的方法按返回值的标注；= None 不算（等于 T | None）。全部一致才有类型：换过
+    类型的、从没标注的参数来的、拆包赋值的、没绑定过的、本身是方法的，照旧说不准。项目外的类造出来的属性是项目外的对象。"""
+    store, cache = "Store.list_projects", "Cache.list_projects"
+    assert _resolve_all(tmp_path, ATTRS, "Tools.use") == [
+        ("store.list_projects", "exact", store), ("made.list_projects", "exact", store),
+        ("cache.list_projects", "exact", cache), ("declared.list_projects", "exact", store),
+        ("typed.list_projects", "exact", cache), ("smtp.login", "external", None),
+        ("prop.list_projects", "exact", store), ("lazy.list_projects", "exact", cache),
+        ("raw.list_projects", "unresolved", None), ("two.list_projects", "unresolved", None),
+        ("pair.list_projects", "unresolved", None), ("unknown.list_projects", "unresolved", None),
+        ("method.list_projects", "unresolved", None)]
+
+
+def test_an_attribute_bound_in_a_base_or_a_subclass_counts_too(tmp_path):
+    """基类里绑定的属性子类也有；项目内的子类把它绑定成别的类型时，基类的方法里就说不准了（self 可能是那个子类）。"""
+    assert _resolve_all(tmp_path, ATTRS, "Base.run") == [
+        ("store.list_projects", "exact", "Store.list_projects"), ("cache.list_projects", "unresolved", None)]
+    assert _resolve_all(tmp_path / "b", ATTRS, "Child.more") == [("store.list_projects", "exact", "Store.list_projects")]
+
+
+RETURNS = {"app/m.py": """
+    from app.other import make_view
+    class Result:
+        def outcomes(self): ...
+    class Other:
+        def outcomes(self): ...
+    class Svc:
+        def find(self, x) -> Result: ...
+        def maybe(self) -> "Result | None": ...
+        async def load(self) -> Result: ...
+        def plain(self): ...
+        @classmethod
+        def open(cls) -> "Svc": ...
+    def build() -> Svc: ...
+    async def run(svc: Svc):
+        found = svc.find(1); found.outcomes()
+        maybe = svc.maybe(); maybe.outcomes()
+        loaded = await svc.load(); loaded.outcomes()
+        pending = svc.load(); pending.outcomes()
+        plain = svc.plain(); plain.outcomes()
+        svc.find(1).outcomes(); (await svc.load()).outcomes()
+        opened = Svc.open(); chained = opened.find(2); chained.outcomes()
+        view = make_view(); view.render_it()
+    def rebound():
+        svc = build()
+        found = svc.find(1); found.outcomes()
+        svc = Other()
+    def inner_shadow():
+        def build() -> Other: ...
+        x = build(); x.outcomes()
+    def closure(svc: Svc):
+        def inner():
+            found = svc.find(1); found.outcomes()
+""", "app/other.py": """
+    class View:
+        def render_it(self): ...
+    def make_view() -> View: ...
+"""}
+
+
+def _named(tmp_path, files, qualname, *suffixes):
+    return [r for r in _resolve_all(tmp_path, files, qualname) if r[0].endswith(suffixes)]
+
+
+def test_a_value_returned_by_a_project_function_has_the_annotated_type(tmp_path):
+    """x = 项目内的函数(...)：函数的返回值标注写的是项目内的类（T、"T"、T | None、Optional[T]）时 x 是它的实例，标注在
+    函数自己的模块里看；async 函数要 await 了才是。连着写（f().m()）、一环接一环（a = f(); b = a.g(); b.m()）同样。没标注的、
+    没 await 的协程：照旧说不准。"""
+    result = "Result.outcomes"
+    assert _named(tmp_path, RETURNS, "run", ".outcomes", ".render_it") == [
+        ("found.outcomes", "exact", result), ("maybe.outcomes", "exact", result), ("loaded.outcomes", "exact", result),
+        ("pending.outcomes", "unresolved", None), ("plain.outcomes", "unresolved", None),
+        ("find.outcomes", "exact", result), ("load.outcomes", "exact", result),
+        ("chained.outcomes", "exact", result), ("view.render_it", "exact", "View.render_it")]
+
+
+def test_a_derived_local_is_typed_only_when_what_it_comes_from_is(tmp_path):
+    """从别的局部名算出来的类型看那个名字最终的类型，不看写在前面还是后面：来源又被绑定成别的东西时说不准。内部函数
+    遮住模块级的同名函数（按内部函数的返回标注）；外层函数的局部名在内部函数里看得到。"""
+    assert _named(tmp_path, RETURNS, "rebound", ".outcomes") == [("found.outcomes", "unresolved", None)]
+    assert _named(tmp_path / "b", RETURNS, "inner_shadow", ".outcomes") == [("x.outcomes", "exact", "Other.outcomes")]
+    assert _named(tmp_path / "c", RETURNS, "closure.<locals>.inner", ".outcomes") == [
+        ("found.outcomes", "exact", "Result.outcomes")]
+
+
+def test_a_typed_receiver_without_the_method_is_guessed_only_within_its_type(tmp_path):
+    """接收者有类型，但这个类和它的项目内基类上没有这个方法：声明的是协议时，协议只说了形状、实际是哪个类说不准，同没有
+    类型的接收者按名字推测（协议上声明过的空方法算一处同名定义，照旧不推测）；声明的是别的类时，按名字推测到的要是它的
+    项目内子类上的方法才算，落在不相干的类上的不算。"""
+    files = {"app/m.py": """
+        from typing import Protocol
+        class Engine(Protocol):
+            def start_it(self): ...
+        class Remote:
+            def start_it(self): ...
+            def finalize_remote(self): ...
+        class Base:
+            def common_step(self): ...
+        class Child(Base):
+            def only_child(self): ...
+        class Stranger:
+            def only_stranger(self): ...
+        def wrap() -> Engine: ...
+        def run(engine: Engine, base: Base):
+            engine.finalize_remote(); engine.start_it()
+            wrapped = wrap(); wrapped.finalize_remote()
+            base.only_child(); base.only_stranger(); base.missing(); base.common_step()
+    """}
+    assert [r for r in _resolve_all(tmp_path, files, "run") if r[0] != "wrap"] == [
+        ("engine.finalize_remote", "guessed", "Remote.finalize_remote"), ("engine.start_it", "unresolved", None),
+        ("wrapped.finalize_remote", "guessed", "Remote.finalize_remote"),
+        ("base.only_child", "guessed", "Child.only_child"), ("base.only_stranger", "unresolved", None),
+        ("base.missing", "unresolved", None), ("base.common_step", "exact", "Base.common_step")]

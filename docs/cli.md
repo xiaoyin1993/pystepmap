@@ -11,7 +11,7 @@ uv run pystepmap analyze /path/to/project --config pystepmap.json -o graph.json
 ```
 
 图写进 `graph.json`，摘要打印到标准输出：启用的识别规则、源码根、排除的目录、函数数、功能线数、跳过的文件
-（带原因）、目标不明 / 推测的调用（目标不明的还写出其中可能落在项目代码上的）、走不到 / 无出口的节点。不给 `-o` 时图写到标准输出、摘要写到标准错误。
+（带原因）、目标不明 / 推测的调用（目标不明的先写其中可能落在项目代码上的，总数在括号里）、走不到 / 无出口的节点。不给 `-o` 时图写到标准输出、摘要写到标准错误。
 图的字段（含跨两次分析配对用的稳定标识 `sid`）见 `docs/graph-schema.md`。
 
 配置文件（JSON，全部可选）：`exclude`、`extra_exclude`、`noise_receivers`、`noise_functions`、`outcome_fields`、

@@ -24,12 +24,12 @@ def test_analyze_writes_json_and_summary(tmp_path, capsys):
 
 
 def test_summary_separates_blind_spots_from_third_party_calls(tmp_path, capsys):
-    """摘要里的"目标不明的调用"要分出可能落在项目代码上的那部分：其余是第三方、标准库和日志，不是盲点。"""
+    """摘要里的"目标不明的调用"先写可能落在项目代码上的那部分，总数在括号里：其余是第三方、标准库和日志，不是盲点。"""
     root = make_project(tmp_path, {"app/a.py": '@router.get("/x")\nasync def x(session, c):\n    session.commit()\n'
                                               "    c.render()\n"
                                               "class C:\n    def render(self): ...\nclass D:\n    def render(self): ...\n"})
     assert main(["analyze", str(root), "-o", str(tmp_path / "o.json")]) == 0
-    assert "目标不明的调用: 2（可能落在项目代码上的 1）" in capsys.readouterr().out
+    assert "目标不明的调用: 可能落在项目代码上的 1（共 2）" in capsys.readouterr().out
 
 
 def test_stdout_json_summary_stderr(tmp_path, capsys):
